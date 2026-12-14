@@ -62,6 +62,8 @@ const state = {
   // The 3-hour slot in which a stale grid was last refreshed, so a refresh
   // that fails offline is not retried every 30 s.
   refreshedSlot: null,
+  // Set while a batch of forecasts is being saved.
+  downloading: false,
   // Numbers forecast fetches, so a response to a superseded one is dropped.
   fetchSeq: 0,
   // Forecasts stored on the server, which show offline: keys from cacheKey().
@@ -109,6 +111,8 @@ const el = {
   sourceAltitude: document.querySelector("#sourceAltitudeValue"),
   turbliFetch: document.querySelector("#turbliFetchButton"),
   downloadAll: document.querySelector("#downloadAllButton"),
+  update: document.querySelector("#updateButton"),
+  autoFlight: document.querySelector("#autoFlightInput"),
   forecastChip: document.querySelector("#forecastChip"),
   timeStops: document.querySelector("#timeStops"),
   timePrev: document.querySelector("#timePrev"),
@@ -1274,7 +1278,8 @@ async function api(path, options = {}) {
   return payload;
 }
 
-async function fetchTurbliSource(force = false) {
+// fresh has the server re-read Turbli's run list now, to find a newer run.
+async function fetchTurbliSource(force = false, fresh = false) {
   const grid = el.fetchKind.value === "grid";
   if (!grid && !IMAGE_REGIONS.includes(el.region.value)) {
     throw new Error("Turbli publishes map images only for the US, Europe and World; use the turbulence grid");
@@ -1284,7 +1289,8 @@ async function fetchTurbliSource(force = false) {
     altitudeFeet: Number(el.altitudeFetch.value),
     leadHours: Number(el.leadFetch.value),
     region: el.region.value,
-    force
+    force,
+    fresh
   };
   const label = grid ? "Turbli grid" : "Turbli image";
   // Only the latest request is shown: a slower, earlier one (say for the
@@ -1305,36 +1311,77 @@ async function fetchTurbliSource(force = false) {
   setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, ${validityText(source.forecastTime)}`);
 }
 
-const LAST_LEAD_HOURS = 30;
-
-// Saves every forecast hour, Now to +30 h, so they can be shown offline. Each
-// download carries every altitude. The selected hour is shown again after.
-async function downloadAllForecasts() {
+// Saves the grid for each lead (hours from Now), every altitude in each, so
+// they show offline. Frames already saved from the latest run are not
+// downloaded again; ones from an older run are replaced by the newer run's.
+// fresh has the server re-read Turbli's run list first. One batch at a time.
+async function downloadForecasts(leads, { what, fresh = false }) {
+  if (state.downloading) {
+    setStatus("Forecasts are already being saved");
+    return;
+  }
+  state.downloading = true;
+  el.downloadAll.disabled = el.update.disabled = true;
   const altitudeFeet = Number(el.altitudeFetch.value);
-  const leads = [];
-  for (let lead = 0; lead <= LAST_LEAD_HOURS; lead += 3) leads.push(lead);
-  el.downloadAll.disabled = true;
   const failed = [];
   // Two hours can share a frame, when Now is a run's first frame.
   const frames = new Set();
+  const downloaded = new Set();
   try {
     for (const [index, lead] of leads.entries()) {
-      setStatus(`Saving forecasts for offline use: ${index + 1} of ${leads.length}`, { toast: index === 0 });
+      setStatus(`Saving forecasts for ${what}: ${index + 1} of ${leads.length}`, { toast: index === 0 });
       try {
-        const source = await api("/api/turbli/grid", { method: "POST", body: JSON.stringify({ latest: true, altitudeFeet, leadHours: lead }) });
+        const body = { latest: true, altitudeFeet, leadHours: lead, fresh: fresh && index === 0 };
+        const source = await api("/api/turbli/grid", { method: "POST", body: JSON.stringify(body) });
         frames.add(source.forecastTime);
+        if (!source.cacheHit) downloaded.add(source.forecastTime);
       } catch (error) {
         failed.push(`+${lead} h: ${error.message}`);
       }
     }
     if (el.fetchKind.value === "grid") await fetchTurbliSource();
   } finally {
-    el.downloadAll.disabled = false;
+    state.downloading = false;
+    el.downloadAll.disabled = el.update.disabled = false;
     loadCachedForecasts();
   }
-  const saved = `${frames.size} forecast frame${frames.size === 1 ? "" : "s"}, every altitude, for offline use`;
+  const saved = `${frames.size} forecast frame${frames.size === 1 ? "" : "s"} for ${what}, ${downloaded.size} newly downloaded`;
   if (failed.length) setWarning(`Saved ${saved}; ${failed.length} hour${failed.length === 1 ? "" : "s"} failed: ${failed[0]}`);
   else setStatus(`Saved ${saved}`);
+}
+
+function downloadAllForecasts() {
+  const leads = [];
+  for (let lead = 0; lead <= LAST_LEAD_HOURS; lead += 3) leads.push(lead);
+  return downloadForecasts(leads, { what: "offline use" });
+}
+
+// The forecast hours still ahead for the entered flight, or null without one.
+function flightLeads(route = state.route) {
+  return route?.flight ? leadsForWindow(flightWindow(route)) : null;
+}
+
+// After a flight number is entered, saves the forecasts for its hours in the
+// air, when the setting is on (the default).
+function autoSaveFlightForecasts() {
+  if (!el.autoFlight.checked) return;
+  const leads = flightLeads();
+  if (!leads?.length) {
+    setStatus(`${state.route.flight}: no forecasts to save; it has landed, or is beyond Turbli's +${LAST_LEAD_HOURS} h`, { toast: false });
+    return;
+  }
+  downloadForecasts(leads, { what: state.route.flight }).catch(error => setWarning(error.message));
+}
+
+// The update button: with a flight entered, re-reads Turbli's run list and
+// pulls any of the flight's remaining forecasts that are missing or from an
+// older run; otherwise refreshes the forecast on screen.
+function updateForecasts() {
+  const leads = flightLeads();
+  if (leads?.length) {
+    return downloadForecasts(leads, { what: `the rest of ${state.route.flight}`, fresh: true });
+  }
+  return fetchTurbliSource(false, true);
 }
 
 // Builds the drawable route: the great circle plus saved.lines, keyed by
@@ -1392,6 +1439,8 @@ async function setFlight(text) {
     from: flight.from,
     to: flight.to,
     previousDeparture: flight.previousDeparture,
+    departure: flight.departure,
+    arrival: flight.arrival,
     lines
   });
   el.region.value = "route";
@@ -1399,6 +1448,7 @@ async function setFlight(text) {
   const departure = flight.departure ? `, departs ${formatEpoch(flight.departure)}` : "";
   const filed = flight.filedRoute ? "filed route found" : "no filed route";
   setStatus(`${flight.iataIdent} ${flight.from.code} to ${flight.to.code}, ${flight.status}${departure}, ${filed}`);
+  autoSaveFlightForecasts();
 }
 
 function loadRoute() {
@@ -1799,6 +1849,14 @@ function bindEvents() {
       await uploadFile(file).catch(e => setWarning(e.message));
     }
   });
+  el.update.addEventListener("click", () => {
+    updateForecasts().catch(error => setWarning(error.message));
+  });
+  el.autoFlight.addEventListener("change", () => {
+    try {
+      localStorage.setItem("turbliGpsAutoFlight", el.autoFlight.checked ? "on" : "off");
+    } catch {}
+  });
   el.downloadAll.addEventListener("click", () => {
     downloadAllForecasts().catch(error => setWarning(error.message));
   });
@@ -1844,6 +1902,9 @@ function bindEvents() {
 
   // Set initial values
   loadViewSettings();
+  try {
+    el.autoFlight.checked = localStorage.getItem("turbliGpsAutoFlight") !== "off";
+  } catch {}
   updateLayerStyles();
   applyThickness();
   updateForecastTimes();

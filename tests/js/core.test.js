@@ -110,3 +110,28 @@ test("download progress text", () => {
   assert.equal(js.progressText({ label: "Grid" }), "Grid...");
   assert.equal(js.progressText({ label: "Grid", received: 1048576, estimate: 4194304 }), "Grid: 1.0 MB of ~4.0 MB (25%)");
 });
+
+test("a flight's window uses its arrival, or else an estimate from distance", () => {
+  const js2 = load(["flightWindow", "distanceKm"]);
+  const sea = { lat: 47.45, lon: -122.31 };
+  const muc = { lat: 48.35, lon: 11.79 };
+  assert.ok(Math.abs(js2.distanceKm(sea, muc) - 8478) < 5);
+  const dep = Date.UTC(2026, 9, 13, 18) / 1000;
+  assert.deepEqual([...js2.flightWindow({ departure: dep, arrival: dep + 36000, from: sea, to: muc })], [dep * 1000, (dep + 36000) * 1000]);
+  const [start, end] = js2.flightWindow({ departure: dep, from: sea, to: muc });
+  assert.equal(start, dep * 1000);
+  assert.ok(Math.abs((end - start) / 3600000 - (8478 / 830 + 0.5)) < 0.01);
+});
+
+test("forecast hours cover the flight from now, or departure, to arrival", () => {
+  const js2 = load(["leadsForWindow"]);
+  const now = utc(10, 15); // Now frame 09:00Z.
+  // Departs 13:30Z, arrives 20:10Z: frames 12:00Z to 21:00Z.
+  assert.deepEqual([...js2.leadsForWindow([utc(13, 30), utc(20, 10)], now)], [3, 6, 9, 12]);
+  // In the air since 06:00Z: from Now.
+  assert.deepEqual([...js2.leadsForWindow([utc(6), utc(11)], now)], [0, 3]);
+  // Landed before the Now frame: nothing.
+  assert.deepEqual([...js2.leadsForWindow([utc(2), utc(8)], now)], []);
+  // A long flight two days out is cut at +30 h.
+  assert.equal(Math.max(...js2.leadsForWindow([utc(12), utc(12) + 60 * 3600000], now)), 30);
+});

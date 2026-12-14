@@ -857,6 +857,20 @@ summary {
   color: var(--text);
 }
 
+.controls label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.controls label.check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

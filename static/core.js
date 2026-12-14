@@ -191,3 +191,39 @@ function wrapLon(lon, bbox) {
   const centre = (bbox[0] + bbox[2]) / 2;
   return lon + 360 * Math.round((centre - lon) / 360);
 }
+
+// Forecasts reach this many hours past Now (Turbli's CAT_036 from a run whose
+// CAT_006 is Now).
+const LAST_LEAD_HOURS = 30;
+
+// Great-circle distance in km between { lat, lon } points.
+function distanceKm(a, b) {
+  const rad = Math.PI / 180;
+  const h = Math.sin((b.lat - a.lat) * rad / 2) ** 2
+    + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lon - a.lon) * rad / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+// A flight's time in the air, in ms, as [start, end]: its departure and
+// arrival (epoch seconds) where known. Without an arrival, the flight is
+// assumed to take its great-circle distance at 830 km/h plus 30 minutes;
+// without a departure, to leave now.
+function flightWindow(flight, now = Date.now()) {
+  const start = flight.departure ? flight.departure * 1000 : now;
+  const estimate = (distanceKm(flight.from, flight.to) / 830 + 0.5) * HOUR_MS;
+  const end = flight.arrival ? flight.arrival * 1000 : start + estimate;
+  return [start, end];
+}
+
+// The forecast hours (leads from Now) covering [start, end]: from the frame
+// in force at the later of start and now, to the first frame at or after
+// end, within the forecasts Turbli publishes. Empty once the flight is over.
+function leadsForWindow([start, end], now = Date.now()) {
+  const nowFrame = frameTime(0, now);
+  if (end < nowFrame) return [];
+  const first = Math.max(0, Math.floor((Math.max(start, now) - nowFrame) / FRAME_MS) * 3);
+  const last = Math.min(LAST_LEAD_HOURS, Math.ceil((end - nowFrame) / FRAME_MS) * 3);
+  const leads = [];
+  for (let lead = first; lead <= last; lead += 3) leads.push(lead);
+  return leads;
+}

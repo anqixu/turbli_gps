@@ -472,7 +472,7 @@ class TurbliApp:
         force = bool(payload.get("force"))
         if payload.get("latest"):
             lead_hours = parse_lead_hours(payload.get("leadHours"))
-            return self.fetch_latest_turbli_image(altitude_feet, region, force, now, lead_hours)
+            return self.fetch_latest_turbli_image(altitude_feet, region, force, now, lead_hours, bool(payload.get("fresh")))
 
         date = str(payload.get("date") or "")
         run = str(payload.get("run") or "").zfill(2)
@@ -492,9 +492,10 @@ class TurbliApp:
         force: bool = False,
         now: datetime | None = None,
         lead_hours: int = 0,
+        fresh: bool = False,
     ) -> dict:
         frames = self.latest_frame_candidates(
-            altitude_feet, region, now, lead_hours, lambda target: self.cached_image_frames(altitude_feet, region, target)
+            altitude_feet, region, now, lead_hours, lambda target: self.cached_image_frames(altitude_feet, region, target), fresh
         )
         return self.first_available(frames, lambda frame: self.download_frame(frame, altitude_feet, region, force))
 
@@ -503,7 +504,8 @@ class TurbliApp:
         lead_hours = parse_lead_hours(payload.get("leadHours"))
         force = bool(payload.get("force"))
         frames = self.latest_frame_candidates(
-            altitude_feet, GRID_CATALOG_REGION, now, lead_hours, lambda target: self.cached_grid_frames(altitude_feet, target)
+            altitude_feet, GRID_CATALOG_REGION, now, lead_hours, lambda target: self.cached_grid_frames(altitude_feet, target),
+            fresh=bool(payload.get("fresh")),
         )
         return self.first_available(frames, lambda frame: self.download_grid(frame, altitude_feet, lead_hours, force))
 
@@ -569,12 +571,14 @@ class TurbliApp:
         now: datetime | None,
         lead_hours: int,
         cached: Callable[[datetime], list[TurbliFrame]] | None = None,
+        fresh: bool = False,
     ) -> Iterator[TurbliFrame]:
         """Yields the "Now + lead" frame: from turbli.com's map page, then from the
-        local cache (any run with a frame valid then, so it works offline), then guesses."""
+        local cache (any run with a frame valid then, so it works offline), then guesses.
+        fresh re-reads the page now rather than within its 10 minutes, to see a new run."""
         now = now or datetime.now(timezone.utc)
         seen = set()
-        catalog = self.map_catalog(region)
+        catalog = self.map_catalog(region, fresh)
         if catalog:
             if altitude_feet not in catalog.altitudes_ft:
                 offered = ", ".join(str(value) for value in catalog.altitudes_ft)
@@ -591,10 +595,11 @@ class TurbliApp:
             if frame not in seen:
                 yield frame
 
-    def map_catalog(self, region: str) -> TurbliCatalog | None:
-        """Returns the region's current frame list, re-reading the page every few minutes."""
+    def map_catalog(self, region: str, fresh: bool = False) -> TurbliCatalog | None:
+        """Returns the region's current frame list, re-reading the page every few
+        minutes, or now when fresh."""
         cached = self._catalogs.get(region)
-        if cached and time.monotonic() - cached.fetched_at < CATALOG_TTL_SECONDS:
+        if cached and not fresh and time.monotonic() - cached.fetched_at < CATALOG_TTL_SECONDS:
             return cached.catalog
         url = f"{TURBLI_BASE_URL}/maps/{region}-turbulence-map/"
         try:
@@ -757,12 +762,19 @@ class TurbliApp:
                 paths["previous"] = flightaware_track(previous)
                 previous_departure = (previous.get("gateDepartureTimes") or {}).get("actual")
         times = flight.get("gateDepartureTimes") or {}
+        departure = times.get("actual") or times.get("estimated") or times.get("scheduled")
+        arrivals = flight.get("gateArrivalTimes") or {}
+        arrival = arrivals.get("actual") or arrivals.get("estimated") or arrivals.get("scheduled")
+        ete = (flight.get("flightPlan") or {}).get("ete")
+        if not arrival and departure and isinstance(ete, (int, float)) and ete > 0:
+            arrival = departure + ete  # The filed en-route time.
         return {
             "flight": ident,
             "ident": flight.get("ident") or icao_ident,
             "iataIdent": flight.get("iataIdent") or ident,
             "status": flight.get("flightStatus") or "scheduled",
-            "departure": times.get("actual") or times.get("estimated") or times.get("scheduled"),
+            "departure": departure,
+            "arrival": arrival,
             "previousDeparture": previous_departure,
             "filedRoute": has_filed_route(flight),
             "route": (flight.get("flightPlan") or {}).get("route") or "",

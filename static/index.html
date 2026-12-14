@@ -60,6 +60,7 @@
           <button id="locateButton" class="gps-toggle icon-button" type="button" aria-label="Start GPS" title="Start GPS">🧭</button>
           <button id="fitButton" class="icon-button" type="button" aria-label="Reset map" title="Reset map">🔄</button>
           <button id="turbliFetchButton" class="icon-button" type="button" aria-label="Fetch latest Turbli image" title="Fetch latest Turbli image">☁️</button>
+          <button id="updateButton" class="icon-button" type="button" aria-label="Update forecasts" title="Update forecasts: the rest of your flight, or the forecast shown">🔃</button>
           <button id="downloadAllButton" class="icon-button" type="button" aria-label="Save every forecast hour for offline use" title="Save every forecast hour for offline use">⬇️</button>
           <button id="uploadButton" class="icon-button" type="button" aria-label="Paste or upload image" title="Paste or upload image">📋</button>
           <button id="autofitButton" class="icon-button" type="button" aria-label="Autofit outlines to image" title="Autofit outlines to image">🎯</button>
@@ -92,6 +93,8 @@
             <label>Route or flight
               <input id="routeInput" type="text" placeholder="SEA-MUC or LH490" autocomplete="off" spellcheck="false" autocapitalize="characters">
             </label>
+            <label class="check" title="When a flight number is entered, save the turbulence forecast for every hour of the flight, every altitude, so it shows offline">
+              <input id="autoFlightInput" type="checkbox" checked> Save a flight's forecasts</label>
             <label>Data
               <select id="fetchKindSelect">
                 <option value="grid">Turbulence grid (any region)</option>

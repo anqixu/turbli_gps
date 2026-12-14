@@ -117,7 +117,8 @@ def _flightaware_flight(status: str, track: list | None, route: str = "SEA") -> 
         "origin": {"iata": "FRA", "icao": "EDDF", "friendlyLocation": "Frankfurt", "coord": [8.57, 50.03]},
         "destination": {"iata": "SEA", "icao": "KSEA", "friendlyLocation": "Seattle, WA", "coord": [-122.31, 47.45]},
         "gateDepartureTimes": {"scheduled": 1792399500, "estimated": None, "actual": 1792140300 if track else None},
-        "flightPlan": {"route": route},
+        "gateArrivalTimes": {"scheduled": 1792438200, "estimated": None, "actual": None},
+        "flightPlan": {"route": route, "ete": 37800},
         "waypoints": [[8.57, 50.03], [-30.0, 62.0], [-122.31, 47.45]],
         "track": [{"coord": coord, "alt": 350} for coord in track] if track else None,
         "activityLog": {
@@ -527,6 +528,16 @@ class GridAndRouteTests(unittest.TestCase):
             self.assertEqual(len(grid_calls), 1)
             self.assertEqual(sorted(r["cacheHit"] for r in results.values()), [False, True])
 
+    def test_fresh_rereads_the_map_page_within_its_ttl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = TurbliApp(Path(tmp))
+            page = {"/maps/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html")}
+            with patch("urllib.request.urlopen", side_effect=_router(page)) as mocked:
+                app.map_catalog("us")
+                app.map_catalog("us")
+                app.map_catalog("us", fresh=True)
+            self.assertEqual(mocked.call_count, 2)
+
     def test_unreadable_map_page_falls_back_to_the_last_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = TurbliApp(Path(tmp))
@@ -616,6 +627,7 @@ class GridAndRouteTests(unittest.TestCase):
         self.assertEqual(flight["to"]["code"], "SEA")
         self.assertFalse(flight["filedRoute"])
         self.assertEqual(flight["departure"], 1792399500)
+        self.assertEqual(flight["arrival"], 1792438200)
         self.assertEqual(flight["previousDeparture"], 1792140300)
         self.assertEqual(sorted(flight["paths"]), ["planned", "previous"])
         self.assertEqual(flight["paths"]["previous"][1], [-20.0, 64.0])
@@ -634,6 +646,20 @@ class GridAndRouteTests(unittest.TestCase):
             self.assertEqual(mocked.call_count, 2)
         self.assertTrue(flight["filedRoute"])
         self.assertEqual(sorted(flight["paths"]), ["planned", "track"])
+
+    def test_flight_arrival_falls_back_to_filed_en_route_time(self):
+        flight = _flightaware_flight("", None)
+        flight["gateArrivalTimes"] = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            app = TurbliApp(Path(tmp))
+            routes = {
+                "omnisearch": lambda: _http_error(500),
+                "/live/flight/DLH490": lambda: _fake_jpeg_response(_flightaware_page(flight), "text/html"),
+                "/history/": lambda: urllib.error.URLError("offline"),
+            }
+            with patch("urllib.request.urlopen", side_effect=_router(routes)):
+                result = app.resolve_flight({"flight": "DLH490"})
+        self.assertEqual(result["arrival"], 1792399500 + 37800)
 
     def test_flight_rejects_bad_numbers_and_unknown_flights(self):
         with tempfile.TemporaryDirectory() as tmp:
