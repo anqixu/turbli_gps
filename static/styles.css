@@ -586,6 +586,12 @@ input[type="text"] {
   border-color: #2e9364;
 }
 
+/* Following: the map recentres on every fix. */
+.gps-toggle.is-following {
+  background: #2e9364;
+  box-shadow: 0 0 0 2px rgba(79, 179, 255, 0.55);
+}
+
 label,
 .meta span,
 .panel-grid span {

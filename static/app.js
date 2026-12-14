@@ -49,8 +49,10 @@ const state = {
   watchId: null,
   lastFix: null,
   lastPositionRenderAt: 0,
-  centerOnNextFix: false,
-  hasCenteredOnGps: false,
+  // While following, every fix recentres the map; panning or zooming the map
+  // stops following, and the locate button resumes it.
+  following: false,
+  positionRenderTimer: null,
   pointerMap: new Map(),
   gesture: null,
   panelGesture: null,
@@ -1009,13 +1011,21 @@ function updateFixFreshness(now = Date.now()) {
   el.dot.title = `GPS fix ${formatAge(age)}`;
 }
 
-function projectedAccuracyRadius(c, sx, sy) {
+// Moves lon by whole turns to the side of the date line the region is drawn
+// on: a route across it spans longitudes past 180 (SEA-TPE reaches -253), so
+// a fix at 170 belongs at -190.
+function wrapLonToRegion(lon, bbox = regionBbox()) {
+  const centre = (bbox[0] + bbox[2]) / 2;
+  return lon + 360 * Math.round((centre - lon) / 360);
+}
+
+function projectedAccuracyRadius(c, lon, sx, sy) {
   if (!Number.isFinite(c.accuracy) || c.accuracy <= 0) return 0;
   const latitudeFactor = Math.max(0.05, Math.cos(c.latitude * Math.PI / 180));
   const lonOffset = c.accuracy / (111320 * latitudeFactor);
   const latOffset = c.accuracy / 110540;
-  const [eastX, eastY] = lonLatToScreen(c.longitude + lonOffset, c.latitude);
-  const [northX, northY] = lonLatToScreen(c.longitude, c.latitude + latOffset);
+  const [eastX, eastY] = lonLatToScreen(lon + lonOffset, c.latitude);
+  const [northX, northY] = lonLatToScreen(lon, c.latitude + latOffset);
   const east = mapUnitsToPixels(eastX, eastY);
   const north = mapUnitsToPixels(northX, northY);
   const center = mapUnitsToPixels(sx, sy);
@@ -1060,13 +1070,14 @@ function updatePosition(position) {
   fields.altitude.textContent = altitudeDisplayText(position);
   updateFixFreshness();
 
-  const [sx, sy] = lonLatToScreen(c.longitude, c.latitude);
+  const lon = wrapLonToRegion(c.longitude);
+  const [sx, sy] = lonLatToScreen(lon, c.latitude);
   const px = sx / MAP_WIDTH * 100;
   const py = sy / MAP_HEIGHT * 100;
   el.dot.hidden = false;
   el.accuracy.hidden = false;
   el.altitudeRing.hidden = !Number.isFinite(c.altitudeAccuracy);
-  const hRadius = Math.max(0, Math.min(260, projectedAccuracyRadius(c, sx, sy)));
+  const hRadius = Math.max(0, Math.min(260, projectedAccuracyRadius(c, lon, sx, sy)));
   el.accuracy.style.left = `${px}%`;
   el.accuracy.style.top = `${py}%`;
   el.accuracy.style.width = `${hRadius * 2}px`;
@@ -1078,38 +1089,87 @@ function updatePosition(position) {
   el.altitudeRing.style.height = `${altRadius * 2}px`;
   syncDotToTransformedPosition();
 
-  if (state.centerOnNextFix) {
-    centerViewOnSvgPoint(sx, sy);
-    state.centerOnNextFix = false;
-    state.hasCenteredOnGps = true;
-  }
+  if (state.following) centerViewOnSvgPoint(sx, sy);
 }
 
+// Draws at most one fix every 500 ms. A fix that arrives sooner is drawn when
+// the interval ends, so the last fix of a burst is never left undrawn.
 function handlePositionUpdate(position) {
-  const now = performance.now();
   state.lastFix = position;
-  if (state.lastPositionRenderAt && now - state.lastPositionRenderAt < 500 && !state.centerOnNextFix) return;
-  state.lastPositionRenderAt = now;
-  updatePosition(position);
+  if (state.positionRenderTimer) return;
+  const wait = state.lastPositionRenderAt + 500 - performance.now();
+  const render = () => {
+    state.positionRenderTimer = null;
+    state.lastPositionRenderAt = performance.now();
+    updatePosition(state.lastFix);
+  };
+  if (wait > 0) state.positionRenderTimer = setTimeout(render, wait);
+  else render();
 }
 
-function setGpsActive(active) {
+// The locate button: off, on, or on and following (filled).
+function updateLocateButton() {
+  const active = state.watchId != null;
+  const following = active && state.following;
   el.locate.classList.toggle("is-active", active);
-  el.locate.title = active ? "Stop GPS" : "Start GPS";
-  el.locate.setAttribute("aria-label", active ? "Stop GPS" : "Start GPS");
+  el.locate.classList.toggle("is-following", following);
+  el.locate.setAttribute("aria-pressed", String(following));
+  const title = !active ? "Start GPS and follow" : following ? "Stop GPS" : "Centre on my position";
+  el.locate.title = title;
+  el.locate.setAttribute("aria-label", title);
+}
+
+function setFollowing(following) {
+  if (state.following === following) return;
+  state.following = following;
+  updateLocateButton();
 }
 
 function stopGpsWatch() {
   if (state.watchId == null) return;
   navigator.geolocation.clearWatch(state.watchId);
   state.watchId = null;
-  setGpsActive(false);
+  state.following = false;
+  updateLocateButton();
   setStatus("GPS watch stopped");
 }
 
+function startGpsWatch() {
+  state.watchId = navigator.geolocation.watchPosition(handlePositionUpdate, handlePositionError, {
+    enableHighAccuracy: true,
+    maximumAge: 1000,
+    timeout: 15000
+  });
+  state.following = true;
+  updateLocateButton();
+  setStatus("GPS on, following your position");
+}
+
+// Off: start and follow. On but panned away: recentre and follow. Following: stop.
+function onLocateClick() {
+  if (!navigator.geolocation) {
+    setStatus("Browser geolocation is unavailable");
+    return;
+  }
+  if (state.mode === "image") {
+    state.mode = "view";
+    applyTransforms();
+  }
+  if (state.watchId == null) return startGpsWatch();
+  if (state.following) return stopGpsWatch();
+  setFollowing(true);
+  if (state.lastFix) updatePosition(state.lastFix);
+}
+
+// A slow fix (common in a cabin) is not worth a warning: the dot's colour
+// already shows its age. Only a refusal stops the watch and warns.
 function handlePositionError(error) {
-  setWarning(error.message);
-  if (error.code === error.PERMISSION_DENIED) stopGpsWatch();
+  if (error.code === error.PERMISSION_DENIED) {
+    stopGpsWatch();
+    setWarning(`GPS not allowed: ${error.message}`);
+  } else {
+    setStatus(`Waiting for GPS: ${error.message}`, { toast: false });
+  }
 }
 
 async function api(path, options = {}) {
@@ -1439,6 +1499,7 @@ function dampedPoint(start, now) {
 }
 
 function beginGesture(event) {
+  if (state.mode === "view") setFollowing(false);
   const points = [...state.pointerMap.values()];
   const frame = gestureFrame();
   const transform = frame.read(activeTransform());
@@ -1522,6 +1583,7 @@ function bindMapGestures() {
     if (state.mode === "image" && !hasImage()) return;
     event.preventDefault();
     // Zoom about the cursor.
+    if (state.mode === "view") setFollowing(false);
     const frame = gestureFrame();
     const at = frame.toFrame(event.clientX, event.clientY);
     const zoom = Math.exp(-event.deltaY * 0.0015);
@@ -1607,31 +1669,7 @@ function bindEvents() {
     saveViewTransform();
     applyTransforms();
   });
-  el.locate.addEventListener("click", () => {
-    if (!navigator.geolocation) {
-      setStatus("Browser geolocation is unavailable");
-      return;
-    }
-
-    if (state.mode === "image") {
-      state.mode = "view";
-      applyTransforms();
-      setStatus("Switched to Move Wireframe Map mode");
-    }
-
-    if (state.watchId != null) {
-      stopGpsWatch();
-      return;
-    }
-    state.centerOnNextFix = !state.hasCenteredOnGps;
-    state.watchId = navigator.geolocation.watchPosition(handlePositionUpdate, handlePositionError, {
-      enableHighAccuracy: true,
-      maximumAge: 1000,
-      timeout: 15000
-    });
-    setGpsActive(true);
-    setStatus("GPS watch running");
-  });
+  el.locate.addEventListener("click", onLocateClick);
   el.overlay.addEventListener("load", () => {
     state.overlayNatural = {
       width: el.overlay.naturalWidth,
