@@ -384,6 +384,7 @@ class TurbliApp:
         self.storage = AppStorage(root)
         # Serialises read-modify-write of the JSON stores across server threads.
         self._lock = threading.RLock()
+        self._frame_locks: dict[str, threading.Lock] = {}
         self._catalogs: dict[str, CachedCatalog] = {}
         # The download in flight, for the browser to poll. Turbli sends chunked
         # bodies without Content-Length, so the last size of each kind of
@@ -628,6 +629,10 @@ class TurbliApp:
         self.activate_source(source)
         return {**source, "cacheHit": False}
 
+    def frame_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._frame_locks.setdefault(key, threading.Lock())
+
     def download_grid(self, frame: TurbliFrame, altitude_feet: int, lead_hours: int, force: bool = False) -> dict:
         """Downloads one forecast hour of the global grid and stores every altitude."""
 
@@ -654,33 +659,36 @@ class TurbliApp:
                 },
             }
 
-        source = grid_source(altitude_feet)
-        existing = self.storage.read_sources().get("sources", {}).get(source["id"])
-        if not force and self.upload_exists(existing or source):
-            source = existing or source
-            self.activate_source(source)
-            return {**source, "cacheHit": True}
+        # One download per frame: a second request for it (another altitude, or
+        # a repeated tap) waits and then finds it cached.
+        with self.frame_lock(f"grid:{frame.database}:{frame.hour}"):
+            source = grid_source(altitude_feet)
+            existing = self.storage.read_sources().get("sources", {}).get(source["id"])
+            if not force and self.upload_exists(existing or source):
+                source = existing or source
+                self.activate_source(source)
+                return {**source, "cacheHit": True}
 
-        # Turbli's "hour" counts from the run's first frame and keys the response (cat_<hour>_<altitude>).
-        hour = int(frame.hour) - TURBLI_FIRST_HOUR
-        body = self.tracked_get("Downloading Turbli grid", TURBLI_GRID_URL, {"hour": hour, "file_name": frame.hour})
-        try:
-            data = json.loads(body.data)
-        except ValueError as exc:
-            raise TurbliFetchError(f"Turbli returned {body.content_type} that is not grid JSON") from exc
-        altitudes = sorted({int(key.rsplit("_", 1)[1]) for key in data if key.startswith("cat_")})
-        if altitude_feet not in altitudes:
-            raise TurbliFetchError(f"Turbli grid has no {altitude_feet} ft data")
-        for altitude in altitudes:
-            grid = encode_grid(data, f"_{altitude}")
-            path = self.storage.grids_dir / Path(grid_source(altitude)["url"]).name
-            # Written whole and then renamed, so an interrupted write never
-            # leaves a truncated file that would pass as cached.
-            partial = path.with_suffix(".part")
-            partial.write_text(json.dumps(grid), encoding="utf-8")
-            os.replace(partial, path)
-        self.activate_source(source)
-        return {**source, "cacheHit": False}
+            # Turbli's "hour" counts from the run's first frame and keys the response (cat_<hour>_<altitude>).
+            hour = int(frame.hour) - TURBLI_FIRST_HOUR
+            body = self.tracked_get("Downloading Turbli grid", TURBLI_GRID_URL, {"hour": hour, "file_name": frame.hour})
+            try:
+                data = json.loads(body.data)
+            except ValueError as exc:
+                raise TurbliFetchError(f"Turbli returned {body.content_type} that is not grid JSON") from exc
+            altitudes = sorted({int(key.rsplit("_", 1)[1]) for key in data if key.startswith("cat_")})
+            if altitude_feet not in altitudes:
+                raise TurbliFetchError(f"Turbli grid has no {altitude_feet} ft data")
+            for altitude in altitudes:
+                grid = encode_grid(data, f"_{altitude}")
+                path = self.storage.grids_dir / Path(grid_source(altitude)["url"]).name
+                # Written whole and then renamed, so an interrupted write never
+                # leaves a truncated file that would pass as cached.
+                partial = path.with_suffix(".part")
+                partial.write_text(json.dumps(grid), encoding="utf-8")
+                os.replace(partial, path)
+            self.activate_source(source)
+            return {**source, "cacheHit": False}
 
     def resolve_route(self, payload: dict) -> dict:
         """Resolves "SEA-MUC" (any separator) to the two airports' names and positions."""

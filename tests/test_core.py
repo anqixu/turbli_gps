@@ -477,6 +477,37 @@ class GridAndRouteTests(unittest.TestCase):
             self.assertTrue(source["cacheHit"])
             self.assertEqual(mocked.call_count, 1)  # Only the map page was tried.
 
+    def test_concurrent_requests_download_a_frame_once(self):
+        import threading
+        import time as _time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = TurbliApp(Path(tmp))
+
+            def slow_grid():
+                _time.sleep(0.2)
+                return _grid_response(3)
+
+            routes = {
+                "/maps/us-turbulence-map/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html"),
+                "get_forecast_hour": slow_grid,
+            }
+            now = datetime(2026, 10, 13, 7, 30, tzinfo=timezone.utc)
+            results = {}
+            with patch("urllib.request.urlopen", side_effect=_router(routes)) as mocked:
+                app.map_catalog("us")  # Read the page first, so only grid requests race.
+                threads = [
+                    threading.Thread(target=lambda a=a: results.__setitem__(a, app.fetch_turbli_grid({"altitudeFeet": a, "leadHours": 3}, now=now)))
+                    for a in (33000, 36000)
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+            grid_calls = [c for c in mocked.call_args_list if "get_forecast_hour" in c.args[0].full_url]
+            self.assertEqual(len(grid_calls), 1)
+            self.assertEqual(sorted(r["cacheHit"] for r in results.values()), [False, True])
+
     def test_unreadable_map_page_falls_back_to_the_last_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = TurbliApp(Path(tmp))

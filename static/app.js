@@ -68,6 +68,8 @@ const state = {
   // The 3-hour slot in which a stale grid was last refreshed, so a refresh
   // that fails offline is not retried every 30 s.
   refreshedSlot: null,
+  // Numbers forecast fetches, so a response to a superseded one is dropped.
+  fetchSeq: 0,
   // Set while an alignment save should not announce itself (autofit success).
   quietSave: false,
   toastTimer: null
@@ -973,7 +975,7 @@ function applyTransforms() {
   if (state.lastFix) syncDotToTransformedPosition();
   const current = activeTransform();
   el.scale.value = current.scale;
-  el.rotation.value = current.rotation;
+  el.rotation.value = ((current.rotation + 180) % 360 + 360) % 360 - 180;
   el.x.value = Math.round(current.x);
   el.y.value = Math.round(current.y);
   el.modeToggle.textContent = state.mode === "view" ? "↔️" : "🖼️";
@@ -1284,12 +1286,20 @@ async function fetchTurbliSource(force = false) {
     force
   };
   const label = grid ? "Turbli grid" : "Turbli image";
+  // Only the latest request is shown: a slower, earlier one (say for the
+  // altitude picked before this one) must not replace it when it lands.
+  const request = ++state.fetchSeq;
   setStatus(`Fetching ${label}...`);
   const source = await withProgress(() => api(grid ? "/api/turbli/grid" : "/api/turbli/fetch", {
     method: "POST",
     body: JSON.stringify(payload)
   }));
-  await loadState();
+  if (request !== state.fetchSeq) return;
+  // Show the source this request returned, not whichever the server marked
+  // active last; the state is re-read only for saved alignments.
+  state.serverState = await api("/api/state");
+  if (request !== state.fetchSeq) return;
+  await setSource(source);
   setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, ${validityText(source.forecastTime)}`);
 }
 
@@ -1870,14 +1880,12 @@ function bindEvents() {
   setInterval(updateForecastTimes, 30000);
   setInterval(() => updateFixFreshness(), 1000);
 
-  for (const input of [el.scale, el.rotation, el.x, el.y]) {
+  // Each control changes only its own value, so editing X does not snap a
+  // pinched scale or rotation to the sliders' ranges, or round Y.
+  for (const [input, key] of [[el.scale, "scale"], [el.rotation, "rotation"], [el.x, "x"], [el.y, "y"]]) {
     input.addEventListener("input", () => {
-      setActiveTransform({
-        x: Number(el.x.value),
-        y: Number(el.y.value),
-        scale: Number(el.scale.value),
-        rotation: Number(el.rotation.value)
-      });
+      const value = Number(input.value);
+      if (Number.isFinite(value)) setActiveTransform({ ...activeTransform(), [key]: value });
     });
   }
   bindMapGestures();
