@@ -66,17 +66,17 @@ input[type="text"] {
 
 .map-shell {
   min-width: 0;
-  padding: 12px;
 }
 
+/* The map fills the window edge to edge; outlines and the grid are drawn
+   past the plane's 1000 x 620 band to fill it. */
 .map {
   position: relative;
   width: 100%;
-  height: calc(100vh - 24px);
-  min-height: 420px;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 320px;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 8px;
   background: #151b20;
   touch-action: none;
 }
@@ -140,6 +140,7 @@ input[type="text"] {
 }
 
 .outline-svg {
+  overflow: visible;
   pointer-events: none;
 }
 
@@ -295,8 +296,8 @@ input[type="text"] {
 /* Opens while hovered, or when tapped until closed or tapped away. */
 .legend {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -711,9 +712,9 @@ legend {
     display: block;
   }
 
-  .map {
-    height: calc(100dvh - 56px);
-    min-height: 320px;
+  /* The panel floats over the bottom of the full-height map. */
+  .legend {
+    bottom: calc(56px + env(safe-area-inset-bottom));
   }
 
   .panel {
@@ -726,11 +727,14 @@ legend {
     border-left: 0;
     border-top: 1px solid var(--line);
     max-height: min(48dvh, 420px);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
     box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28);
   }
 
   .app.panel-collapsed .panel {
-    height: 44px;
+    height: calc(44px + env(safe-area-inset-bottom));
   }
 
   .panel-rail {
@@ -783,15 +787,6 @@ legend {
 }
 
 @media (max-height: 560px) {
-  .map-shell {
-    padding: 8px;
-  }
-
-  .map {
-    height: calc(100vh - 16px);
-    min-height: 260px;
-  }
-
   .panel-content {
     gap: 6px;
     padding: 8px;

@@ -46,6 +46,10 @@ const state = {
   overlayNatural: { width: 0, height: 0 },
   // Rendered map plane size in CSS px; cached so gestures never force a layout read.
   planeSize: { width: MAP_WIDTH, height: MAP_HEIGHT },
+  // The map units drawn: the plane plus enough around it to fill the screen
+  // (a portrait phone shows far more than the plane's 1000 x 620 band), with
+  // room to pan. { x0, y0, x1, y1 }; grid and labels are drawn over it.
+  drawExtent: { x0: 0, y0: 0, x1: MAP_WIDTH, y1: MAP_HEIGHT },
   watchId: null,
   lastFix: null,
   lastPositionRenderAt: 0,
@@ -473,13 +477,14 @@ function buildLabels() {
 
 // Places the labels in screen px. A label shows only where its state or
 // country is wider on screen than the label, so zooming in reveals small ones,
-// and only inside the map area, where its outlines are drawn.
+// and only inside the drawn extent, where the grid is drawn.
 function renderLabels() {
   if (!state.labels.length) return;
   const toPx = mapUnitsToViewPixels();
   const pxPerUnit = state.viewTransform.scale * state.planeSize.width / MAP_WIDTH;
   for (const label of state.labels) {
-    const inside = label.x >= 0 && label.y >= 0 && label.x <= MAP_WIDTH && label.y <= MAP_HEIGHT;
+    const { x0, y0, x1, y1 } = state.drawExtent;
+    const inside = label.x >= x0 && label.y >= y0 && label.x <= x1 && label.y <= y1;
     const fits = inside && label.width * pxPerUnit > label.textWidth + 4;
     label.node.style.display = fits ? "" : "none";
     if (!fits) continue;
@@ -529,7 +534,43 @@ function updateMapPlaneSize() {
   state.planeSize = { width: Math.max(1, width), height: Math.max(1, height) };
   el.plane.style.width = `${state.planeSize.width}px`;
   el.plane.style.height = `${state.planeSize.height}px`;
+  const extent = drawExtentFor(rect.width, rect.height, state.planeSize);
+  const old = state.drawExtent;
+  if (extent.x0 !== old.x0 || extent.y0 !== old.y0 || extent.x1 !== old.x1 || extent.y1 !== old.y1) {
+    state.drawExtent = extent;
+    placeExtentLayers();
+    // The grid follows on the next frame, so a resize does not stall a gesture.
+    if (state.grid) requestAnimationFrame(drawGrid);
+  }
 }
+
+// Map units to draw so the plane, fitted into a box of boxWidth x boxHeight
+// px, fills it at the initial zoom, plus a quarter of the plane on each side.
+function drawExtentFor(boxWidth, boxHeight, plane) {
+  const marginX = Math.round(MAP_WIDTH * (Math.max(0, boxWidth / plane.width - 1) / 2 + 0.25));
+  const marginY = Math.round(MAP_HEIGHT * (Math.max(0, boxHeight / plane.height - 1) / 2 + 0.25));
+  return { x0: -marginX, y0: -marginY, x1: MAP_WIDTH + marginX, y1: MAP_HEIGHT + marginY };
+}
+
+// Sizes the grid canvas and white background to the drawn extent, as
+// percentages of the plane so they follow it through every transform.
+function placeExtentLayers() {
+  const { x0, y0, x1, y1 } = state.drawExtent;
+  for (const node of [el.gridCanvas, el.gridBackground]) {
+    Object.assign(node.style, {
+      left: `${x0 / MAP_WIDTH * 100}%`,
+      top: `${y0 / MAP_HEIGHT * 100}%`,
+      width: `${(x1 - x0) / MAP_WIDTH * 100}%`,
+      height: `${(y1 - y0) / MAP_HEIGHT * 100}%`,
+      right: "auto",
+      bottom: "auto"
+    });
+  }
+}
+
+// Canvas pixels per map unit for the grid: 1, or less when the extent is
+// large, so a tall phone screen does not cost tens of megabytes.
+const GRID_MAX_PIXELS = 1.6e6;
 
 // Route lines, drawn in this order so the flown track lies on top. Colour
 // tells whose line it is (white: geometry, pink: this flight, lime: the
@@ -608,7 +649,13 @@ function drawGrid() {
   el.app.classList.toggle("grid-active", active);
   el.gridCanvas.hidden = !active;
   updateLayerStyles();
-  if (active) renderGrid(el.gridCanvas, state.grid, MAP_WIDTH, MAP_HEIGHT, (sx, sy) => screenToLonLat(sx, sy));
+  if (active) {
+    const { x0, y0, x1, y1 } = state.drawExtent;
+    const k = Math.min(1, Math.sqrt(GRID_MAX_PIXELS / ((x1 - x0) * (y1 - y0))));
+    const width = Math.round((x1 - x0) * k);
+    const height = Math.round((y1 - y0) * k);
+    renderGrid(el.gridCanvas, state.grid, width, height, (px, py) => screenToLonLat(x0 + px / k, y0 + py / k));
+  }
   drawLegendHistogram();
 }
 
