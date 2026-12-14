@@ -202,6 +202,15 @@ The project includes a robust test suite covering both business logic and HTTP r
 # Run tests with coverage
 python3 -m pytest --cov=turbli_gps --cov-report=term-missing tests/
 
+# Run the browser logic's tests (Node 18+, no packages)
+node --test tests/js/*.test.js
+
 # Check JS syntax
 node --check static/app.js
 ```
+
+The page's pure logic (projections, great circles, grid decoding and colours,
+forecast times and ages, GPS fix grades, transforms and the autofit fit
+conversions) lives in `static/geo.js`, `grid.js`, `autofit.js` and `core.js`,
+free of the DOM, so `tests/js/load.js` runs those scripts in a Node sandbox
+as the browser would. `static/app.js` holds the page itself.
