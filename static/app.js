@@ -26,6 +26,9 @@ const state = {
   projection: "mercator",
   grid: null,
   route: null,
+  // The route in map units ({ lines: [[cls, Float64Array xy]], airports }),
+  // projected to screen px by renderRouteOverlay on every view change.
+  routeShapes: null,
   mode: "view",
   imageTransform: { ...IDENTITY_TRANSFORM },
   viewTransform: loadViewTransform(),
@@ -100,6 +103,11 @@ const el = {
   legendScale: document.querySelector("#legendScale"),
   legendRoute: document.querySelector("#legendRoute"),
   legendLines: document.querySelector("#legendLines"),
+  legendHistogramBox: document.querySelector("#legendHistogramBox"),
+  legendHistogram: document.querySelector("#legendHistogram"),
+  legendHistogramNote: document.querySelector("#legendHistogramNote"),
+  forecastTime: document.querySelector("#forecastTimeValue"),
+  routeThickness: document.querySelector("#routeThicknessInput"),
   wireframe: document.querySelector("#wireframeInput")
 };
 
@@ -186,8 +194,12 @@ function saveViewTransform() {
   localStorage.setItem("turbliGpsViewTransform", JSON.stringify(state.viewTransform));
 }
 
-function meters(value) {
-  return Number.isFinite(value) ? `${value.toFixed(0)} m` : "--";
+const FEET_PER_METER = 3.28084;
+
+// Altitude in km and ft, e.g. "10.67 km · 35,010 ft".
+function kmAndFeet(value) {
+  if (!Number.isFinite(value)) return "--";
+  return `${(value / 1000).toFixed(2)} km · ${Math.round(value * FEET_PER_METER).toLocaleString()} ft`;
 }
 
 function signedMeters(value) {
@@ -367,27 +379,65 @@ const ROUTE_LINES = [
   ["track", "route-track", () => "This flight, flown"]
 ];
 
+// Projects the route into map units for the current projection. The lines are
+// drawn by renderRouteOverlay, above the map rather than inside it.
 function drawRoute() {
-  el.routeSvg.innerHTML = "";
-  if (!state.route) return;
-  for (const [name, cls] of ROUTE_LINES) {
-    const line = state.route.lines[name];
-    if (!line) continue;
-    const d = line
-      .map(([lon, lat], i) => {
-        const [x, y] = lonLatToScreen(lon, lat);
-        return `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-    el.routeSvg.appendChild(svgElement("path", { class: `route-line ${cls}`, d }));
+  state.routeShapes = null;
+  if (state.route) {
+    const project = points => Float64Array.from(points.flatMap(([lon, lat]) => lonLatToScreen(lon, lat)));
+    const ends = state.route.ends.map(([lon, lat]) => lonLatToScreen(lon, lat));
+    state.routeShapes = {
+      lines: ROUTE_LINES.filter(([name]) => state.route.lines[name])
+        .map(([name, cls]) => [cls, project(state.route.lines[name])]),
+      airports: [[...ends[0], state.route.from.code], [...ends[1], state.route.to.code]]
+    };
   }
-  const ends = state.route.ends.map(([lon, lat]) => lonLatToScreen(lon, lat));
-  for (const [[x, y], airport] of [[ends[0], state.route.from], [ends[1], state.route.to]]) {
-    el.routeSvg.appendChild(svgElement("circle", { class: "route-airport", cx: x, cy: y, r: 4 }));
+  renderRouteOverlay();
+}
+
+// Map units to px in the map element, through the view transform: the world
+// layer is scaled and rotated about the plane's centre, then translated.
+function mapUnitsToViewPixels() {
+  const { width, height } = state.planeSize;
+  const { x: tx, y: ty, scale, rotation } = state.viewTransform;
+  const radians = rotation * Math.PI / 180;
+  const cos = Math.cos(radians) * scale;
+  const sin = Math.sin(radians) * scale;
+  const kx = width / MAP_WIDTH;
+  const ky = height / MAP_HEIGHT;
+  const cx = el.map.clientWidth / 2 + tx;
+  const cy = el.map.clientHeight / 2 + ty;
+  return (x, y) => {
+    const dx = x * kx - width / 2;
+    const dy = y * ky - height / 2;
+    return [cx + cos * dx - sin * dy, cy + sin * dx + cos * dy];
+  };
+}
+
+function renderRouteOverlay() {
+  const shapes = state.routeShapes;
+  if (!shapes) {
+    el.routeSvg.replaceChildren();
+    return;
+  }
+  const toPx = mapUnitsToViewPixels();
+  const thickness = Number(el.routeThickness.value) || 1;
+  const nodes = shapes.lines.map(([cls, xy]) => {
+    const parts = [];
+    for (let i = 0; i < xy.length; i += 2) {
+      const [x, y] = toPx(xy[i], xy[i + 1]);
+      parts.push(`${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return svgElement("path", { class: `route-line ${cls}`, d: parts.join("") });
+  });
+  for (const [ux, uy, code] of shapes.airports) {
+    const [x, y] = toPx(ux, uy);
+    nodes.push(svgElement("circle", { class: "route-airport", cx: x, cy: y, r: 2 + 2 * thickness }));
     const label = svgElement("text", { class: "route-label", x: x + 7, y: y - 7 });
-    label.textContent = airport.code;
-    el.routeSvg.appendChild(label);
+    label.textContent = code;
+    nodes.push(label);
   }
+  el.routeSvg.replaceChildren(...nodes);
 }
 
 function drawGrid() {
@@ -396,6 +446,53 @@ function drawGrid() {
   el.gridCanvas.hidden = !active;
   updateLayerStyles();
   if (active) renderGrid(el.gridCanvas, state.grid, MAP_WIDTH, MAP_HEIGHT, (sx, sy) => screenToLonLat(sx, sy));
+  drawLegendHistogram();
+}
+
+// Share of the region's area at each EDR x 100 value, 0 to 40 (higher values
+// count as 40), as bars over the colour bar. Cells are weighted by cos(lat),
+// their true area. Bar heights use a square root so the rare turbulent values
+// still show beside the smooth air that covers most of any map.
+function drawLegendHistogram() {
+  const grid = state.grid;
+  el.legendHistogramBox.hidden = !grid;
+  if (!grid) return;
+  const [minLon, minLat, maxLon, maxLat] = regionBbox();
+  const bins = new Float64Array(41);
+  let total = 0;
+  for (let r = 0; r < grid.rows; r++) {
+    const lat = grid.lat0 + r * grid.step;
+    if (lat < minLat || lat > maxLat) continue;
+    const weight = Math.cos(lat * Math.PI / 180);
+    for (let c = 0; c < grid.cols; c++) {
+      const lon = grid.lon0 + c * grid.step;
+      // Route extents may run past 180 degrees, so compare on the bbox's own turn.
+      const wrapped = minLon + ((((lon - minLon) % 360) + 360) % 360);
+      if (wrapped > maxLon) continue;
+      bins[Math.min(40, grid.values[r * grid.cols + c])] += weight;
+      total += weight;
+    }
+  }
+  const canvas = el.legendHistogram;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!total) {
+    el.legendHistogramNote.textContent = "No grid cells in this region";
+    return;
+  }
+  const peak = Math.sqrt(Math.max(...bins) / total);
+  const barWidth = canvas.width / 41;
+  bins.forEach((weight, value) => {
+    const height = Math.round(canvas.height * Math.sqrt(weight / total) / peak);
+    if (!height) return;
+    const l = value * LUT_STEPS * 4;
+    const [red, green, blue] = TURBULENCE_LUT.subarray(l, l + 3);
+    ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`;
+    ctx.fillRect(value * barWidth, canvas.height - height, Math.max(1, barWidth - 0.5), height);
+  });
+  const share = from => bins.slice(from).reduce((sum, weight) => sum + weight, 0) / total;
+  const percent = value => `${value < 0.001 && value > 0 ? "<0.1" : (value * 100).toFixed(1)}%`;
+  el.legendHistogramNote.textContent = `Area of this region: ${percent(share(20))} at 20+, ${percent(share(32))} at 32+`;
 }
 
 async function setProjection(projection) {
@@ -499,13 +596,83 @@ function loadViewSettings() {
     const saved = JSON.parse(localStorage.getItem("turbliGpsViewSettings") || "{}");
     if (saved.opacity != null) el.opacity.value = saved.opacity;
     if (saved.background != null) el.background.value = saved.background;
+    if (saved.wireframe != null) el.wireframe.value = saved.wireframe;
+    if (saved.routeThickness != null) el.routeThickness.value = saved.routeThickness;
   } catch {}
 }
 
 function saveViewSettings() {
   try {
-    localStorage.setItem("turbliGpsViewSettings", JSON.stringify({ opacity: el.opacity.value, background: el.background.value }));
+    localStorage.setItem("turbliGpsViewSettings", JSON.stringify({
+      opacity: el.opacity.value,
+      background: el.background.value,
+      wireframe: el.wireframe.value,
+      routeThickness: el.routeThickness.value
+    }));
   } catch {}
+}
+
+function applyThickness() {
+  const root = document.documentElement.style;
+  root.setProperty("--wireframe-thickness", `${el.wireframe.value}px`);
+  root.setProperty("--route-thickness", el.routeThickness.value);
+  renderRouteOverlay();
+}
+
+const HOUR_MS = 3600000;
+// Turbli's frames are 3 hours apart, on UTC hours divisible by 3.
+const FRAME_MS = 3 * HOUR_MS;
+
+// Valid time, in ms, of the "Now + lead" frame: Now is the last frame at or
+// before the clock, so 0 to 2 h 59 m ago. The server picks frames the same way.
+function selectedFrameTime(leadHours = Number(el.leadFetch.value), now = Date.now()) {
+  return Math.floor(now / FRAME_MS) * FRAME_MS + leadHours * HOUR_MS;
+}
+
+// A time in the phone's own time zone, e.g. "Mon 14:00 PST".
+function formatLocalTime(ms, { zone = true } = {}) {
+  return new Date(ms).toLocaleString([], {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(zone ? { timeZoneName: "short" } : {})
+  });
+}
+
+// Hours from now, rounded, as "+3 h", "-2 h" or "0 h".
+function hoursFromNow(ms, now = Date.now()) {
+  const hours = Math.round((ms - now) / HOUR_MS);
+  return `${hours > 0 ? "+" : hours < 0 ? "−" : ""}${Math.abs(hours)} h`;
+}
+
+// The time of the forecast shown, if it is the one selected, else of the selection.
+function shownForecastTime() {
+  const source = state.activeSource;
+  const lead = source?.turbli?.leadHours;
+  if (source?.forecastTime && (lead == null || lead === Number(el.leadFetch.value))) {
+    const valid = Date.parse(source.forecastTime);
+    if (Number.isFinite(valid)) return valid;
+  }
+  return selectedFrameTime();
+}
+
+// Labels each forecast option with its local valid time, and shows the
+// selected one with its offset from now. Runs every 30 s, as Now moves.
+function updateForecastTimes() {
+  for (const option of el.leadFetch.options) {
+    const lead = Number(option.value);
+    const time = formatLocalTime(selectedFrameTime(lead), { zone: false });
+    option.textContent = `${lead ? `+${lead} h` : "Now"} · ${time}`;
+  }
+  const valid = shownForecastTime();
+  el.forecastTime.value = `${formatLocalTime(valid)} (${hoursFromNow(valid)})`;
+}
+
+// "valid Mon 12:00 PST, expires Mon 15:00 PST": a frame stands until the next one.
+function validityText(forecastTime) {
+  const valid = Date.parse(forecastTime);
+  if (!Number.isFinite(valid)) return forecastTime ? `valid ${forecastTime}` : "";
+  return `valid ${formatLocalTime(valid)}, expires ${formatLocalTime(valid + FRAME_MS)}`;
 }
 
 function hasImage() {
@@ -543,6 +710,7 @@ function syncDotToTransformedPosition() {
 function applyTransforms() {
   updateMapPlaneSize();
   el.world.style.transform = transformCss(state.viewTransform);
+  renderRouteOverlay();
   updateOverlayGeometry();
   el.overlay.style.transform = transformCss(state.imageTransform, true, true);
   el.dot.style.transform = "translate(-50%, -50%)";
@@ -586,7 +754,8 @@ async function setSource(source) {
   if (!source) return;
   el.source.textContent = source.name || source.id;
   el.scrape.textContent = source.scrapeTime || "--";
-  el.forecast.textContent = source.forecastTime || "--";
+  el.forecast.textContent = source.forecastTime ? validityText(source.forecastTime) : "--";
+  updateForecastTimes();
   el.sourceAltitude.textContent = source.altitudeText || "--";
 
   setAutofitWarning(null);
@@ -644,7 +813,7 @@ function altitudeDisplayText(position = state.lastFix) {
   const c = position.coords;
   if (!Number.isFinite(c.altitude)) return "--";
   const accuracy = signedMeters(c.altitudeAccuracy);
-  return `${meters(c.altitude)}${accuracy ? ` (${accuracy})` : ""}`;
+  return `${kmAndFeet(c.altitude)}${accuracy ? ` (${accuracy})` : ""}`;
 }
 
 function projectedAccuracyRadius(c, sx, sy) {
@@ -778,7 +947,7 @@ async function fetchTurbliSource(force = false) {
     body: JSON.stringify(payload)
   }));
   await loadState();
-  setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, valid ${source.forecastTime}`);
+  setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, ${validityText(source.forecastTime)}`);
 }
 
 // Builds the drawable route: the great circle plus saved.lines, keyed by
@@ -1321,6 +1490,7 @@ function bindEvents() {
   });
   for (const input of [el.altitudeFetch, el.leadFetch]) {
     input.addEventListener("change", () => {
+      updateForecastTimes();
       if (state.activeSource?.kind === "turbli_grid") fetchTurbliSource().catch(error => setWarning(error.message));
     });
   }
@@ -1330,14 +1500,19 @@ function bindEvents() {
       saveViewSettings();
     });
   }
-  el.wireframe.addEventListener("input", () => {
-    document.documentElement.style.setProperty("--wireframe-thickness", `${el.wireframe.value}px`);
-  });
-  
+  for (const input of [el.wireframe, el.routeThickness]) {
+    input.addEventListener("input", () => {
+      applyThickness();
+      saveViewSettings();
+    });
+  }
+
   // Set initial values
   loadViewSettings();
   updateLayerStyles();
-  document.documentElement.style.setProperty("--wireframe-thickness", `${el.wireframe.value}px`);
+  applyThickness();
+  updateForecastTimes();
+  setInterval(updateForecastTimes, 30000);
 
   for (const input of [el.scale, el.rotation, el.x, el.y]) {
     input.addEventListener("input", () => {

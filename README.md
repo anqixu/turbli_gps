@@ -9,6 +9,8 @@ A dependency-light local web app for aligning Turbli turbulence forecast images 
 - Turbulence grid: Turbli's global clear-air turbulence (CAT) forecast drawn as a heatmap in the app's own projection, so it lines up exactly in any region.
 - Regions for the US, Europe, Asia, the North Atlantic, the world, and any flight route typed as two airport codes (for example `SEA-MUC`), drawn as a great circle.
 - Flight lookup: type a flight number (for example `LH490`) to draw its filed route, its track so far, and, before departure, the previous day's actual track, from FlightAware's public flight page.
+- Route lines drawn as an overlay above the map, so they keep the width set by the Route slider at any zoom.
+- Legend with a histogram of turbulence over the current region, drawn in the colour scale's own colours.
 - Turbli image overlay with drag, scale, rotation, paste, drop, and file upload support.
 - Autofit, which aligns the outlines with a pasted or fetched map image and picks the image's projection.
 - Local source and alignment persistence by image hash, source, and source family.
@@ -107,6 +109,8 @@ The following facts about that layout drive the fetch logic:
 
 - Only the current run exists. Older runs return the origin's own HTTP 403 page, which is not a bot block.
 - A run labelled `HH` is published about two hours before `HH:00Z`, and turbli.com labels its `CAT_006` frame "Now". The app therefore dates `CAT_<hour>` at `HH:00Z - 6 h + hour`.
+- The app's "Now" is the latest frame at or before the clock (0 to 2 h 59 m ago), and "+N h" counts from it. Frames are picked by valid time, not by their place in the page's list: turbli.com drops frames that have passed from the list, but their files stay online, and a run published early starts up to two hours ahead of the clock. The panel and its messages show valid times in the phone's own time zone.
+- The grid endpoint's `hour` field only names the keys of its response (`cat_<hour>_<altitude>`); `file_name` picks the data.
 - Frames run from `CAT_006` to `CAT_036` every 3 hours, at 15,000, 20,000, 25,000, 30,000, 33,000, 36,000 and 39,000 ft.
 - The map page names the current run, so a fetch normally costs one page request and one image request. When the page is unavailable, the server tries at most three run labels, newest first.
 - Cloudflare rejects requests without a browser-like `User-Agent` (error 1010) and blocks hotlinking from other origins, so images are fetched by the server rather than by the browser. If Cloudflare blocks the server, the error says so; paste the image from turbli.com instead.

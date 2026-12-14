@@ -4,5 +4,6 @@ __pycache__/
 data/*.log
 data/*.pid
 data/uploads/*
+data/grids/
 data/*.json
 !data/uploads/.gitkeep

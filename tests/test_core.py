@@ -15,6 +15,7 @@ from turbli_gps.server import (
     TurbliFrame,
     compact_utc,
     file_sha256,
+    catalog_frames,
     guessed_frames,
     local_iso,
     parse_map_page,
@@ -192,6 +193,20 @@ class UtilTests(unittest.TestCase):
         )
         self.assertIn(25000, catalog.altitudes_ft)
         self.assertIsNone(parse_map_page("<html>no frames</html>"))
+
+    def test_catalog_frames_match_valid_time_not_position(self):
+        frames = [TurbliFrame("20261013", "06", f"{hour:03d}") for hour in (6, 9, 12, 15)]
+        at = lambda hour, minute=0: datetime(2026, 10, 13, hour, minute, tzinfo=timezone.utc)
+        hours = lambda now, lead: [frame.hour for frame in catalog_frames(frames, now, lead)]
+        # Now is the last 3-hour step at or before the clock, not the run's first frame.
+        self.assertEqual(hours(at(11, 59), 0), ["009"])
+        self.assertEqual(hours(at(12, 0), 0), ["012"])
+        self.assertEqual(hours(at(10, 15), 3), ["012"])
+        # A run published ahead of the clock offers its first frame as the nearest.
+        self.assertEqual(hours(at(4, 10), 0), ["006"])
+        # Passed frames leave the list but stay online, so the run's own comes first.
+        self.assertEqual([f.hour for f in catalog_frames(frames[1:], at(8, 9), 0)], ["006", "009"])
+        self.assertEqual(catalog_frames([], at(4), 0), [])
 
     def test_guessed_frames_start_with_the_next_run_label(self):
         # 05:00Z: the 06 label is usually already out and the 00 label already purged.
@@ -382,9 +397,10 @@ class PersistenceTests(unittest.TestCase):
             app = TurbliApp(Path(tmp))
             routes = {"/maps/us-turbulence-map/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html")}
             with patch("urllib.request.urlopen", side_effect=_router(routes)) as mocked:
-                source = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000})
-                ahead = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000, "leadHours": 3})
-                cached = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000})
+                now = datetime(2026, 10, 13, 7, 30, tzinfo=timezone.utc)
+                source = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000}, now=now)
+                ahead = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000, "leadHours": 3}, now=now)
+                cached = app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000}, now=now)
                 with self.assertRaisesRegex(ValueError, "not published"):
                     app.fetch_turbli_image({"latest": True, "altitudeFeet": 34000})
             self.assertEqual(
@@ -446,8 +462,9 @@ class GridAndRouteTests(unittest.TestCase):
                 "get_forecast_hour": lambda: _grid_response(3),
             }
             with patch("urllib.request.urlopen", side_effect=_router(routes)) as mocked:
-                source = app.fetch_turbli_grid({"altitudeFeet": 33000, "leadHours": 3})
-                other_altitude = app.fetch_turbli_grid({"altitudeFeet": 36000, "leadHours": 3})
+                now = datetime(2026, 10, 13, 7, 30, tzinfo=timezone.utc)
+                source = app.fetch_turbli_grid({"altitudeFeet": 33000, "leadHours": 3}, now=now)
+                other_altitude = app.fetch_turbli_grid({"altitudeFeet": 36000, "leadHours": 3}, now=now)
             grid_request = mocked.call_args_list[1].args[0]
             self.assertEqual(mocked.call_count, 2)
             self.assertEqual(grid_request.get_method(), "POST")

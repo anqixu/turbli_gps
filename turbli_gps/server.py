@@ -180,6 +180,33 @@ def guessed_frames(now: datetime, lead_hours: int) -> Iterator[TurbliFrame]:
         label -= timedelta(hours=6)
 
 
+def now_frame_time(now: datetime) -> datetime:
+    """The valid time of the "Now" frame: the last 3-hour UTC step at or before now."""
+    utc_now = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    return utc_now.replace(hour=(utc_now.hour // 3) * 3)
+
+
+def catalog_frames(frames: list[TurbliFrame], now: datetime, lead_hours: int) -> list[TurbliFrame]:
+    """The frames to try for "Now + lead", Now being 0 to 3 hours before the clock.
+
+    Frames are matched by valid time, not position: turbli.com drops frames
+    that have passed from its list (the run's files stay online), and a run
+    published early starts up to two hours ahead of the clock. When the list
+    lacks the target, the run's frame for it comes first, then the nearest listed.
+    """
+    if not frames:
+        return []
+    target = now_frame_time(now) + timedelta(hours=lead_hours)
+    nearest = min(frames, key=lambda frame: abs((frame.valid_time - target).total_seconds()))
+    if nearest.valid_time == target:
+        return [nearest]
+    run = frames[0]
+    hour = int((target - (run.label_time - RUN_LABEL_LEAD)).total_seconds() // 3600)
+    if TURBLI_FIRST_HOUR <= hour <= TURBLI_LAST_HOUR:
+        return [TurbliFrame(run.date, run.run, f"{hour:03d}"), nearest]
+    return [nearest]
+
+
 def describe_http_error(exc: urllib.error.HTTPError, service: str = "Turbli") -> TurbliFetchError:
     try:
         body = exc.read(4096) or b""
@@ -491,17 +518,17 @@ class TurbliApp:
         lead_hours: int,
     ) -> Iterator[TurbliFrame]:
         """Yields the "Now + lead" frame from turbli.com's map page, then guesses."""
+        now = now or datetime.now(timezone.utc)
         seen = set()
         catalog = self.map_catalog(region)
         if catalog:
             if altitude_feet not in catalog.altitudes_ft:
                 offered = ", ".join(str(value) for value in catalog.altitudes_ft)
                 raise ValueError(f"Turbli has not published {altitude_feet} ft; it offers {offered}")
-            index = lead_hours // 3
-            if index < len(catalog.frames):
-                seen.add(catalog.frames[index])
-                yield catalog.frames[index]
-        for frame in guessed_frames(now or datetime.now(timezone.utc), lead_hours):
+            for frame in catalog_frames(catalog.frames, now, lead_hours):
+                seen.add(frame)
+                yield frame
+        for frame in guessed_frames(now, lead_hours):
             if frame not in seen:
                 yield frame
 
@@ -594,7 +621,9 @@ class TurbliApp:
             self.activate_source(source)
             return {**source, "cacheHit": True}
 
-        body = self.tracked_get("Downloading Turbli grid", TURBLI_GRID_URL, {"hour": lead_hours, "file_name": frame.hour})
+        # Turbli's "hour" counts from the run's first frame and keys the response (cat_<hour>_<altitude>).
+        hour = int(frame.hour) - TURBLI_FIRST_HOUR
+        body = self.tracked_get("Downloading Turbli grid", TURBLI_GRID_URL, {"hour": hour, "file_name": frame.hour})
         try:
             data = json.loads(body.data)
         except ValueError as exc:
