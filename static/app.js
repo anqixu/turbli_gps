@@ -29,6 +29,8 @@ const state = {
   // The route in map units ({ lines: [[cls, Float64Array xy]], airports }),
   // projected to screen px by renderRouteOverlay on every view change.
   routeShapes: null,
+  // One label per state or country: its <text> node, anchor and size in map units.
+  labels: [],
   mode: "view",
   imageTransform: { ...IDENTITY_TRANSFORM },
   viewTransform: loadViewTransform(),
@@ -108,6 +110,8 @@ const el = {
   legendHistogramNote: document.querySelector("#legendHistogramNote"),
   forecastTime: document.querySelector("#forecastTimeValue"),
   routeThickness: document.querySelector("#routeThicknessInput"),
+  labelSvg: document.querySelector("#labelSvg"),
+  labelOpacity: document.querySelector("#labelInput"),
   wireframe: document.querySelector("#wireframeInput")
 };
 
@@ -334,6 +338,105 @@ function svgElement(name, attributes) {
   return node;
 }
 
+// Postal codes for the US map; other maps label countries by ISO code.
+const US_STATE_CODES = {
+  Alabama: "AL", Alaska: "AK", Arizona: "AZ", Arkansas: "AR", California: "CA", Colorado: "CO",
+  Connecticut: "CT", Delaware: "DE", "District of Columbia": "DC", Florida: "FL", Georgia: "GA",
+  Hawaii: "HI", Idaho: "ID", Illinois: "IL", Indiana: "IN", Iowa: "IA", Kansas: "KS", Kentucky: "KY",
+  Louisiana: "LA", Maine: "ME", Maryland: "MD", Massachusetts: "MA", Michigan: "MI", Minnesota: "MN",
+  Mississippi: "MS", Missouri: "MO", Montana: "MT", Nebraska: "NE", Nevada: "NV", "New Hampshire": "NH",
+  "New Jersey": "NJ", "New Mexico": "NM", "New York": "NY", "North Carolina": "NC", "North Dakota": "ND",
+  Ohio: "OH", Oklahoma: "OK", Oregon: "OR", Pennsylvania: "PA", "Puerto Rico": "PR", "Rhode Island": "RI",
+  "South Carolina": "SC", "South Dakota": "SD", Tennessee: "TN", Texas: "TX", Utah: "UT", Vermont: "VT",
+  Virginia: "VA", Washington: "WA", "West Virginia": "WV", Wisconsin: "WI", Wyoming: "WY"
+};
+
+function featureCode(properties = {}) {
+  const code = US_STATE_CODES[properties.name] || properties.ISO2 || properties.iso_a2;
+  return code && code !== "-99" ? code : properties.postal || "";
+}
+
+// Signed area of a ring in map units (shoelace).
+function ringArea(ring) {
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    area += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+  }
+  return area / 2;
+}
+
+// A point inside the feature's largest polygon, in map units, and that
+// polygon's width: the middle of the widest span across it at the height of
+// its centroid. Unlike the centroid itself, this is never outside a curved
+// state such as Florida or Michigan.
+function labelAnchor(geometry) {
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+  let best = null;
+  for (const polygon of polygons) {
+    const rings = polygon.map(ring => ring.map(([lon, lat]) => lonLatToScreen(lon, lat)));
+    const area = Math.abs(ringArea(rings[0]));
+    if (!best || area > best.area) best = { rings, area };
+  }
+  if (!best || !best.area) return null;
+  const outer = best.rings[0];
+  let cx = 0, cy = 0, twice = 0;
+  for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+    const cross = outer[j][0] * outer[i][1] - outer[i][0] * outer[j][1];
+    twice += cross;
+    cx += (outer[j][0] + outer[i][0]) * cross;
+    cy += (outer[j][1] + outer[i][1]) * cross;
+  }
+  const centroid = [cx / (3 * twice), cy / (3 * twice)];
+  const crossings = [];
+  for (const ring of best.rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [x0, y0] = ring[j];
+      const [x1, y1] = ring[i];
+      if ((y0 > centroid[1]) !== (y1 > centroid[1])) crossings.push(x0 + (centroid[1] - y0) / (y1 - y0) * (x1 - x0));
+    }
+  }
+  crossings.sort((a, b) => a - b);
+  let x = centroid[0];
+  let widest = 0;
+  for (let i = 0; i + 1 < crossings.length; i += 2) {
+    if (crossings[i + 1] - crossings[i] > widest) {
+      widest = crossings[i + 1] - crossings[i];
+      x = (crossings[i] + crossings[i + 1]) / 2;
+    }
+  }
+  const xs = outer.map(point => point[0]);
+  return { x, y: centroid[1], width: Math.max(widest, 0.6 * (Math.max(...xs) - Math.min(...xs))) };
+}
+
+function buildLabels() {
+  state.labels = [];
+  for (const feature of state.geojson.features) {
+    const code = featureCode(feature.properties);
+    const anchor = code && labelAnchor(feature.geometry);
+    if (!anchor) continue;
+    const node = svgElement("text", { class: "region-label" });
+    node.textContent = code;
+    state.labels.push({ node, ...anchor, textWidth: 8 * code.length });
+  }
+  el.labelSvg.replaceChildren(...state.labels.map(label => label.node));
+}
+
+// Places the labels in screen px. A label shows only where its state or
+// country is wider on screen than the label, so zooming in reveals small ones.
+function renderLabels() {
+  if (!state.labels.length) return;
+  const toPx = mapUnitsToViewPixels();
+  const pxPerUnit = state.viewTransform.scale * state.planeSize.width / MAP_WIDTH;
+  for (const label of state.labels) {
+    const fits = label.width * pxPerUnit > label.textWidth + 4;
+    label.node.style.display = fits ? "" : "none";
+    if (!fits) continue;
+    const [x, y] = toPx(label.x, label.y);
+    label.node.setAttribute("x", x.toFixed(1));
+    label.node.setAttribute("y", y.toFixed(1));
+  }
+}
+
 function renderMap() {
   state.frame = screenFrame(state.projection);
   el.svg.innerHTML = "";
@@ -342,6 +445,7 @@ function renderMap() {
     path.dataset.name = feature.properties?.name || "";
     el.svg.appendChild(path);
   });
+  buildLabels();
   drawRoute();
   drawGrid();
   applyTransforms();
@@ -598,6 +702,7 @@ function loadViewSettings() {
     if (saved.background != null) el.background.value = saved.background;
     if (saved.wireframe != null) el.wireframe.value = saved.wireframe;
     if (saved.routeThickness != null) el.routeThickness.value = saved.routeThickness;
+    if (saved.labels != null) el.labelOpacity.value = saved.labels;
   } catch {}
 }
 
@@ -607,7 +712,8 @@ function saveViewSettings() {
       opacity: el.opacity.value,
       background: el.background.value,
       wireframe: el.wireframe.value,
-      routeThickness: el.routeThickness.value
+      routeThickness: el.routeThickness.value,
+      labels: el.labelOpacity.value
     }));
   } catch {}
 }
@@ -616,6 +722,7 @@ function applyThickness() {
   const root = document.documentElement.style;
   root.setProperty("--wireframe-thickness", `${el.wireframe.value}px`);
   root.setProperty("--route-thickness", el.routeThickness.value);
+  root.setProperty("--label-opacity", el.labelOpacity.value);
   renderRouteOverlay();
 }
 
@@ -711,6 +818,7 @@ function applyTransforms() {
   updateMapPlaneSize();
   el.world.style.transform = transformCss(state.viewTransform);
   renderRouteOverlay();
+  renderLabels();
   updateOverlayGeometry();
   el.overlay.style.transform = transformCss(state.imageTransform, true, true);
   el.dot.style.transform = "translate(-50%, -50%)";
@@ -1500,7 +1608,7 @@ function bindEvents() {
       saveViewSettings();
     });
   }
-  for (const input of [el.wireframe, el.routeThickness]) {
+  for (const input of [el.wireframe, el.routeThickness, el.labelOpacity]) {
     input.addEventListener("input", () => {
       applyThickness();
       saveViewSettings();

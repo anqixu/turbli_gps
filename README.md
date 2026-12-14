@@ -9,6 +9,7 @@ A dependency-light local web app for aligning Turbli turbulence forecast images 
 - Turbulence grid: Turbli's global clear-air turbulence (CAT) forecast drawn as a heatmap in the app's own projection, so it lines up exactly in any region.
 - Regions for the US, Europe, Asia, the North Atlantic, the world, and any flight route typed as two airport codes (for example `SEA-MUC`), drawn as a great circle.
 - Flight lookup: type a flight number (for example `LH490`) to draw its filed route, its track so far, and, before departure, the previous day's actual track, from FlightAware's public flight page.
+- Faint state codes (US map) or country codes (other maps) in the middle of each area, kept at a fixed screen size while zooming; small areas get their label once zoomed in far enough. A Labels slider sets their opacity.
 - Route lines drawn as an overlay above the map, so they keep the width set by the Route slider at any zoom.
 - Legend with a histogram of turbulence over the current region, drawn in the colour scale's own colours.
 - Turbli image overlay with drag, scale, rotation, paste, drop, and file upload support.

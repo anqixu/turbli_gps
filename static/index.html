@@ -20,6 +20,7 @@
               <div id="altitudeRing" class="altitude-ring" hidden></div>
             </div>
           </div>
+          <svg id="labelSvg" class="label-overlay" aria-hidden="true"></svg>
           <svg id="routeSvg" class="route-overlay" aria-label="Flight route"></svg>
           <div id="positionDot" class="position-dot" hidden></div>
           <div id="pasteHint" class="paste-hint">Paste, drop, or upload a Turbli image</div>
@@ -131,6 +132,7 @@
             <label>Turbulence <input id="opacityInput" type="range" min="0" max="1" value="0.72" step="0.01" title="Opacity of the turbulence grid or map image"></label>
             <label>Background <input id="backgroundInput" type="range" min="0" max="1" value="0" step="0.01" title="White background under the turbulence grid, as on turbli.com"></label>
             <label>Wireframe <input id="wireframeInput" type="range" min="0" max="3" value="0.75" step="0.05"></label>
+            <label>Labels <input id="labelInput" type="range" min="0" max="1" value="0.35" step="0.01" title="Opacity of the state and country labels"></label>
             <label>Route <input id="routeThicknessInput" type="range" min="0.25" max="4" value="1" step="0.05" title="Thickness of the route lines"></label>
           </div>
         </fieldset>
