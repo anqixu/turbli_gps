@@ -477,6 +477,25 @@ class GridAndRouteTests(unittest.TestCase):
             self.assertTrue(source["cacheHit"])
             self.assertEqual(mocked.call_count, 1)  # Only the map page was tried.
 
+    def test_cached_forecasts_list_what_is_stored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = TurbliApp(Path(tmp))
+            routes = {
+                "/maps/us-turbulence-map/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html"),
+                "get_forecast_hour": lambda: _grid_response(3),
+            }
+            now = datetime(2026, 10, 13, 7, 30, tzinfo=timezone.utc)
+            with patch("urllib.request.urlopen", side_effect=_router(routes)):
+                app.fetch_turbli_grid({"altitudeFeet": 33000, "leadHours": 3}, now=now)
+                app.fetch_turbli_image({"latest": True, "altitudeFeet": 25000}, now=now)
+            cached = app.cached_forecasts()
+            # One grid download stores every altitude in it.
+            self.assertEqual(cached["grid"], [
+                {"validTime": "2026-10-13T09:00:00Z", "altitudeFeet": 33000},
+                {"validTime": "2026-10-13T09:00:00Z", "altitudeFeet": 36000},
+            ])
+            self.assertEqual(cached["image"], [{"validTime": "2026-10-13T06:00:00Z", "altitudeFeet": 25000, "region": "us"}])
+
     def test_concurrent_requests_download_a_frame_once(self):
         import threading
         import time as _time

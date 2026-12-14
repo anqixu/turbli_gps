@@ -356,6 +356,40 @@ input[type="text"] {
   color: #0b2236;
 }
 
+/* A stored forecast, which shows offline: a green tick under the stop. */
+.time-stop {
+  position: relative;
+}
+
+.time-stop.is-cached::after,
+.level-stop.is-cached::before {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: #3fbf7f;
+}
+
+.time-stop.is-cached::after {
+  bottom: 2px;
+  left: 50%;
+  width: 16px;
+  height: 3px;
+  transform: translateX(-50%);
+}
+
+.level-stop.is-cached::before {
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 14px;
+  transform: translateY(-50%);
+}
+
+.time-stop[aria-checked="true"].is-cached::after,
+.level-stop[aria-checked="true"].is-cached::before {
+  background: #0b2236;
+}
+
 /* Flight-level stepper at the right edge; ✈ marks the level nearest the GPS
    altitude. */
 .level-stepper {

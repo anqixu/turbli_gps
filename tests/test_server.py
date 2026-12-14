@@ -49,6 +49,10 @@ def test_handler_api_state_and_progress(tmp_path):
         handler.do_GET()
         assert handler.json() == {"label": None, "received": 0, "total": None, "estimate": None}
 
+        handler = FakeHandler("/api/turbli/cached")
+        handler.do_GET()
+        assert handler.json() == {"grid": [], "image": []}
+
 
 def test_handler_serves_static_files_and_heads(tmp_path):
     static_dir = tmp_path / "static"

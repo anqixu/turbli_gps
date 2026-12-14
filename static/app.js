@@ -64,6 +64,8 @@ const state = {
   refreshedSlot: null,
   // Numbers forecast fetches, so a response to a superseded one is dropped.
   fetchSeq: 0,
+  // Forecasts stored on the server, which show offline: keys from cacheKey().
+  cached: new Set(),
   // Set while an alignment save should not announce itself (autofit success).
   quietSave: false,
   toastTimer: null
@@ -856,14 +858,45 @@ function updateTimeScrubber() {
     lastDay = day;
     stop.replaceChildren(top, bottom);
     const selected = stop.dataset.value === el.leadFetch.value;
+    const saved = isCached(time.getTime());
     stop.setAttribute("aria-checked", String(selected));
+    stop.classList.toggle("is-cached", saved);
     stop.tabIndex = selected ? 0 : -1;
-    stop.setAttribute("aria-label", `${top.textContent}, ${formatLocalTime(time.getTime())}`);
+    stop.setAttribute("aria-label", `${top.textContent}, ${formatLocalTime(time.getTime())}${saved ? ", saved offline" : ""}`);
+    stop.title = saved ? "Saved: shows offline" : "";
   }
   const index = el.leadFetch.selectedIndex;
   el.timePrev.disabled = index <= 0;
   el.timeNext.disabled = index >= el.leadFetch.options.length - 1;
   el.timeStops.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// "grid|<valid ms>|<feet>" or "image|<valid ms>|<feet>|<region>".
+function cacheKey(kind, validMs, feet, region) {
+  return kind === "grid" ? `grid|${validMs}|${feet}` : `image|${validMs}|${feet}|${region}`;
+}
+
+// Whether the forecast valid at validMs, at feet, is stored for the data
+// kind and region now chosen, so it shows without internet.
+function isCached(validMs, feet = Number(el.altitudeFetch.value)) {
+  const kind = el.fetchKind.value === "grid" ? "grid" : "image";
+  return state.cached.has(cacheKey(kind, validMs, feet, el.region.value));
+}
+
+// Reads which forecasts the server has stored, then re-marks the controls.
+// Called at start and after every fetch; a failure leaves the marks as they were.
+async function loadCachedForecasts() {
+  try {
+    const cached = await api("/api/turbli/cached");
+    state.cached = new Set([
+      ...cached.grid.map(item => cacheKey("grid", Date.parse(item.validTime), item.altitudeFeet)),
+      ...cached.image.map(item => cacheKey("image", Date.parse(item.validTime), item.altitudeFeet, item.region))
+    ]);
+  } catch {
+    return;
+  }
+  updateTimeScrubber();
+  updateLevelStepper();
 }
 
 // Flight levels, highest first, as a pilot reads them.
@@ -886,10 +919,13 @@ function updateLevelStepper() {
   const stops = [...el.levelStepper.children];
   const nearest = gpsFeet == null ? null : stops.reduce((best, stop) =>
     Math.abs(stop.dataset.value - gpsFeet) < Math.abs(best.dataset.value - gpsFeet) ? stop : best);
+  const valid = selectedFrameTime();
   for (const stop of stops) {
+    const saved = isCached(valid, Number(stop.dataset.value));
     stop.setAttribute("aria-checked", String(stop.dataset.value === el.altitudeFetch.value));
     stop.classList.toggle("is-gps", stop === nearest);
-    stop.title = stop === nearest ? "Nearest your GPS altitude" : "";
+    stop.classList.toggle("is-cached", saved);
+    stop.title = [stop === nearest ? "Nearest your GPS altitude" : "", saved ? "Saved: shows offline" : ""].filter(Boolean).join("; ");
   }
 }
 
@@ -1265,6 +1301,7 @@ async function fetchTurbliSource(force = false) {
   state.serverState = await api("/api/state");
   if (request !== state.fetchSeq) return;
   await setSource(source);
+  loadCachedForecasts();
   setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, ${validityText(source.forecastTime)}`);
 }
 
@@ -1293,6 +1330,7 @@ async function downloadAllForecasts() {
     if (el.fetchKind.value === "grid") await fetchTurbliSource();
   } finally {
     el.downloadAll.disabled = false;
+    loadCachedForecasts();
   }
   const saved = `${frames.size} forecast frame${frames.size === 1 ? "" : "s"}, every altitude, for offline use`;
   if (failed.length) setWarning(`Saved ${saved}; ${failed.length} hour${failed.length === 1 ? "" : "s"} failed: ${failed[0]}`);
@@ -1781,6 +1819,8 @@ function bindEvents() {
   });
   buildTimeScrubber();
   buildLevelStepper();
+  // Saved marks depend on the data kind and, for map images, the region.
+  for (const input of [el.fetchKind, el.region]) input.addEventListener("change", () => updateForecastTimes());
   // A Turbli forecast on screen follows the chosen hour and level; a pasted
   // image has no other hours to show.
   for (const input of [el.altitudeFetch, el.leadFetch]) {
@@ -1862,6 +1902,7 @@ async function start() {
   } catch {}
   await selectRegion(el.region.value);
   await loadState();
+  await loadCachedForecasts();
   setStatus("Ready", { toast: false });
 }
 

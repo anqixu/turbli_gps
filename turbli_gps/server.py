@@ -64,7 +64,7 @@ FLIGHTAWARE_SEARCH_URL = f"{FLIGHTAWARE_BASE_URL}/ajax/ignoreall/omnisearch/flig
 FLIGHT_RE = re.compile(r"[A-Z0-9]{2,3}\d{1,4}[A-Z]?")
 
 AIRPORT_RE = re.compile(r"(?:^|,)([^#,]*)#[^#]*#([A-Z0-9]{3})#[A-Z0-9]*#(-?\d+(?:\.\d+)?)#(-?\d+(?:\.\d+)?)#")
-GRID_FILE_RE = re.compile(r"GTG_(\d{8})_(\d{2})_CAT_(\d{3})_\d+\.json")
+GRID_FILE_RE = re.compile(r"GTG_(\d{8})_(\d{2})_CAT_(\d{3})_(\d+)\.json")
 IMAGE_SOURCE_RE = re.compile(
     r"turbli_direct:GTG_(?P<date>\d{8})_(?P<run>\d{2}):(?P<hour>\d{3}):(?P<altitude>\d+):(?P<region>[a-z]+)"
 )
@@ -507,13 +507,32 @@ class TurbliApp:
         )
         return self.first_available(frames, lambda frame: self.download_grid(frame, altitude_feet, lead_hours, force))
 
+    def cached_forecasts(self) -> dict:
+        """Every forecast stored here, for marking what can be shown offline:
+        grids as {validTime, altitudeFeet}, map images also with their region."""
+        grids = set()
+        for path in self.storage.grids_dir.glob("GTG_*_CAT_*.json"):
+            match = GRID_FILE_RE.fullmatch(path.name)
+            if match:
+                grids.add((compact_utc(TurbliFrame(*match.groups()[:3]).valid_time), int(match.group(4))))
+        images = set()
+        for source_id, source in self.storage.read_sources().get("sources", {}).items():
+            match = IMAGE_SOURCE_RE.fullmatch(source_id)
+            if match and self.upload_exists(source):
+                frame = TurbliFrame(match["date"], match["run"], match["hour"])
+                images.add((compact_utc(frame.valid_time), int(match["altitude"]), match["region"]))
+        return {
+            "grid": [{"validTime": t, "altitudeFeet": a} for t, a in sorted(grids)],
+            "image": [{"validTime": t, "altitudeFeet": a, "region": r} for t, a, r in sorted(images)],
+        }
+
     def cached_grid_frames(self, altitude_feet: int, target: datetime) -> list[TurbliFrame]:
         """Stored grid frames valid at target, from any run, newest run first."""
         frames = []
         for path in self.storage.grids_dir.glob(f"GTG_*_CAT_*_{altitude_feet}.json"):
             match = GRID_FILE_RE.fullmatch(path.name)
             if match:
-                frame = TurbliFrame(*match.groups())
+                frame = TurbliFrame(*match.groups()[:3])
                 if frame.valid_time == target:
                     frames.append(frame)
         return sorted(frames, key=lambda frame: frame.label_time, reverse=True)
@@ -845,6 +864,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/progress":
             self.send_json(APP.read_progress(), head_only=head_only)
+            return
+        if path == "/api/turbli/cached":
+            self.send_json(APP.cached_forecasts(), head_only=head_only)
             return
         self.serve_file(path, head_only)
 
