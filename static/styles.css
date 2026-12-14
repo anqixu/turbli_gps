@@ -132,6 +132,13 @@ input[type="text"] {
   fill: none;
 }
 
+/* Province and state dividers: unfilled and fainter than national borders. */
+.state.province,
+.grid-active .state.province {
+  fill: none;
+  stroke-opacity: 0.55;
+}
+
 .outline-svg {
   pointer-events: none;
 }

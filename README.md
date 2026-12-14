@@ -9,7 +9,8 @@ A dependency-light local web app for aligning Turbli turbulence forecast images 
 - Turbulence grid: Turbli's global clear-air turbulence (CAT) forecast drawn as a heatmap in the app's own projection, so it lines up exactly in any region.
 - Regions for the US, Europe, Asia, the North Atlantic, the world, and any flight route typed as two airport codes (for example `SEA-MUC`), drawn as a great circle.
 - Flight lookup: type a flight number (for example `LH490`) to draw its filed route, its track so far, and, before departure, the previous day's actual track, from FlightAware's public flight page.
-- Faint state codes (US map) or country codes (other maps) in the middle of each area, kept at a fixed screen size while zooming; small areas get their label once zoomed in far enough. A Labels slider sets their opacity.
+- Every country's outline in every region, with US states and Canadian and Chinese provinces drawn as fainter dividers. Routes across the date line (for example `SEA-TPE`) show the lands on both sides.
+- Faint labels in the middle of each area: ISO codes for countries, postal codes for US states and Canadian provinces, and Chinese names (江苏, 四川) for Chinese provinces. They keep a fixed screen size while zooming; small areas get their label once zoomed in far enough. A Labels slider sets their opacity.
 - Route lines drawn as an overlay above the map, so they keep the width set by the Route slider at any zoom.
 - Legend with a histogram of turbulence over the current region, drawn in the colour scale's own colours.
 - Turbli image overlay with drag, scale, rotation, paste, drop, and file upload support.
@@ -86,6 +87,16 @@ The response is a global 1-degree grid (181 x 360, south row and west column
 first) of EDR x 100 at every altitude. The server stores each altitude as a
 byte array under `data/grids/`, so changing altitude needs no further download,
 and the browser colours it with Turbli's own scale.
+
+### Outlines
+
+`static/data/countries.geojson` is built from Natural Earth's public-domain 1:50m countries and admin-1 states and provinces by `tools/build_outlines.py`, which simplifies them to about 3 km and keeps each area's label code and label point:
+
+```bash
+python3 tools/build_outlines.py ne_50m_admin_0_countries.geojson ne_50m_admin_1_states_provinces.geojson static/data/countries.geojson
+```
+
+Autofit still matches each region's original outline file (`us-states`, `europe` or `world`), so saved alignments are unaffected.
 
 ### Autofit
 

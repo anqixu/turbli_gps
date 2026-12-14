@@ -15,11 +15,18 @@ const REGIONS = {
   route: { file: "world.geojson", bbox: null }
 };
 const IMAGE_REGIONS = ["us", "europe", "world"];
+// Drawn in every region: Natural Earth 1:50m countries, with the US, Canada
+// and China split into provinces and states (built by tools/build_outlines.py).
+const OUTLINES_FILE = "countries.geojson";
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
 const SENSITIVITY = IS_ANDROID ? 0.7 : 1.0;
 
 const state = {
+  // The outlines drawn: every country, with US, Canadian and Chinese
+  // provinces. fitGeojson is the region's own outline file, which autofit
+  // matches against Turbli's images.
   geojson: null,
+  fitGeojson: null,
   geojsonCache: new Map(),
   // Projection bounds and the fit of those bounds into the viewBox.
   frame: null,
@@ -318,11 +325,11 @@ function centerViewOnSvgPoint(sx, sy) {
   applyTransforms();
 }
 
-function geometryToPath(geometry) {
+function geometryToPath(geometry, offset = 0) {
   const parts = [];
   const drawRing = ring => {
     ring.forEach(([lon, lat], index) => {
-      const [x, y] = lonLatToScreen(lon, lat);
+      const [x, y] = lonLatToScreen(lon + offset, lat);
       parts.push(`${index === 0 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`);
     });
     parts.push("Z");
@@ -352,6 +359,7 @@ const US_STATE_CODES = {
 };
 
 function featureCode(properties = {}) {
+  if (properties.code != null) return properties.code;
   const code = US_STATE_CODES[properties.name] || properties.ISO2 || properties.iso_a2;
   return code && code !== "-99" ? code : properties.postal || "";
 }
@@ -369,11 +377,14 @@ function ringArea(ring) {
 // polygon's width: the middle of the widest span across it at the height of
 // its centroid. Unlike the centroid itself, this is never outside a curved
 // state such as Florida or Michigan.
-function labelAnchor(geometry) {
-  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+function geometryPolygons(geometry) {
+  return geometry.type === "Polygon" ? [geometry.coordinates] : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+}
+
+function labelAnchor(geometry, offset = 0) {
   let best = null;
-  for (const polygon of polygons) {
-    const rings = polygon.map(ring => ring.map(([lon, lat]) => lonLatToScreen(lon, lat)));
+  for (const polygon of geometryPolygons(geometry)) {
+    const rings = polygon.map(ring => ring.map(([lon, lat]) => lonLatToScreen(lon + offset, lat)));
     const area = Math.abs(ringArea(rings[0]));
     if (!best || area > best.area) best = { rings, area };
   }
@@ -408,27 +419,65 @@ function labelAnchor(geometry) {
   return { x, y: centroid[1], width: Math.max(widest, 0.6 * (Math.max(...xs) - Math.min(...xs))) };
 }
 
+// Longitude range of each feature, cached.
+const featureLonRanges = new WeakMap();
+
+function featureLonRange(feature) {
+  if (!featureLonRanges.has(feature)) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const polygon of geometryPolygons(feature.geometry)) {
+      for (const [lon] of polygon[0]) {
+        min = Math.min(min, lon);
+        max = Math.max(max, lon);
+      }
+    }
+    featureLonRanges.set(feature, [min, max]);
+  }
+  return featureLonRanges.get(feature);
+}
+
+// Longitude shifts at which to draw a feature. A route across the date line
+// spans longitudes past 180 (SEA-TPE runs to -240), so lands on its far side
+// are drawn again one turn east or west. Features within a quarter turn of
+// the region are drawn, so panning a little does not reach empty map.
+function featureOffsets(feature) {
+  const [minLon, , maxLon] = regionBbox();
+  const [low, high] = featureLonRange(feature);
+  return [-360, 0, 360].filter(offset => low + offset <= maxLon + 90 && high + offset >= minLon - 90);
+}
+
 function buildLabels() {
   state.labels = [];
   for (const feature of state.geojson.features) {
     const code = featureCode(feature.properties);
-    const anchor = code && labelAnchor(feature.geometry);
-    if (!anchor) continue;
-    const node = svgElement("text", { class: "region-label" });
-    node.textContent = code;
-    state.labels.push({ node, ...anchor, textWidth: 8 * code.length });
+    if (!code) continue;
+    const { lx, ly } = feature.properties;
+    for (const offset of featureOffsets(feature)) {
+      const anchor = labelAnchor(feature.geometry, offset);
+      if (!anchor) continue;
+      // Natural Earth's label point, where there is one, suits the eye better.
+      if (Number.isFinite(lx) && Number.isFinite(ly)) [anchor.x, anchor.y] = lonLatToScreen(lx + offset, ly);
+      const node = svgElement("text", { class: "region-label" });
+      node.textContent = code;
+      // Chinese characters are about twice as wide as Latin capitals.
+      const textWidth = [...code].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e80 ? 12 : 8), 0);
+      state.labels.push({ node, ...anchor, textWidth });
+    }
   }
   el.labelSvg.replaceChildren(...state.labels.map(label => label.node));
 }
 
 // Places the labels in screen px. A label shows only where its state or
-// country is wider on screen than the label, so zooming in reveals small ones.
+// country is wider on screen than the label, so zooming in reveals small ones,
+// and only inside the map area, where its outlines are drawn.
 function renderLabels() {
   if (!state.labels.length) return;
   const toPx = mapUnitsToViewPixels();
   const pxPerUnit = state.viewTransform.scale * state.planeSize.width / MAP_WIDTH;
   for (const label of state.labels) {
-    const fits = label.width * pxPerUnit > label.textWidth + 4;
+    const inside = label.x >= 0 && label.y >= 0 && label.x <= MAP_WIDTH && label.y <= MAP_HEIGHT;
+    const fits = inside && label.width * pxPerUnit > label.textWidth + 4;
     label.node.style.display = fits ? "" : "none";
     if (!fits) continue;
     const [x, y] = toPx(label.x, label.y);
@@ -440,11 +489,18 @@ function renderLabels() {
 function renderMap() {
   state.frame = screenFrame(state.projection);
   el.svg.innerHTML = "";
-  state.geojson.features.forEach(feature => {
-    const path = svgElement("path", { class: "state", d: geometryToPath(feature.geometry) });
-    path.dataset.name = feature.properties?.name || "";
-    el.svg.appendChild(path);
-  });
+  // Countries first, then the province and state dividers over them.
+  const features = [...state.geojson.features].sort(
+    (a, b) => (a.properties?.kind === "province") - (b.properties?.kind === "province")
+  );
+  for (const feature of features) {
+    const province = feature.properties?.kind === "province";
+    for (const offset of featureOffsets(feature)) {
+      const path = svgElement("path", { class: province ? "state province" : "state", d: geometryToPath(feature.geometry, offset) });
+      path.dataset.name = feature.properties?.name || "";
+      el.svg.appendChild(path);
+    }
+  }
   buildLabels();
   drawRoute();
   drawGrid();
@@ -1153,7 +1209,7 @@ function modelPoints(projection) {
       previous = point;
     }
   };
-  for (const feature of state.geojson.features) {
+  for (const feature of state.fitGeojson.features) {
     const geometry = feature.geometry;
     if (geometry.type === "Polygon") geometry.coordinates.forEach(visitRing);
     if (geometry.type === "MultiPolygon") geometry.coordinates.forEach(poly => poly.forEach(visitRing));
@@ -1655,7 +1711,10 @@ async function loadGeojson(file) {
 }
 
 async function selectRegion(region) {
-  state.geojson = await loadGeojson((REGIONS[region] || REGIONS.us).file);
+  [state.geojson, state.fitGeojson] = await Promise.all([
+    loadGeojson(OUTLINES_FILE),
+    loadGeojson((REGIONS[region] || REGIONS.us).file)
+  ]);
   try {
     localStorage.setItem("turbliGpsRegion", region);
   } catch {}
