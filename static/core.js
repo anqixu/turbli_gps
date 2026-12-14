@@ -227,3 +227,19 @@ function leadsForWindow([start, end], now = Date.now()) {
   for (let lead = first; lead <= last; lead += 3) leads.push(lead);
   return leads;
 }
+
+// Flights entered, as legs { flight, departure, arrival, from, to, ... }:
+// adds leg (replacing the same flight on the same departure), drops legs
+// that landed over 12 hours before now, and sorts by departure.
+function mergeLegs(legs, leg, now = Date.now()) {
+  const same = other => other.flight === leg.flight && (other.departure || null) === (leg.departure || null);
+  return [...legs.filter(other => !same(other)), leg]
+    .filter(other => flightWindow(other, now)[1] > now - 12 * HOUR_MS)
+    .sort((a, b) => (a.departure || 0) - (b.departure || 0));
+}
+
+// The forecast hours covering every leg still ahead, without repeats.
+function itineraryLeads(legs, now = Date.now()) {
+  const leads = new Set(legs.flatMap(leg => leadsForWindow(flightWindow(leg, now), now)));
+  return [...leads].sort((a, b) => a - b);
+}

@@ -62,8 +62,11 @@ const state = {
   // The 3-hour slot in which a stale grid was last refreshed, so a refresh
   // that fails offline is not retried every 30 s.
   refreshedSlot: null,
-  // Set while a batch of forecasts is being saved.
-  downloading: false,
+  // Batches of forecasts queued or being saved, and the queue itself.
+  downloading: 0,
+  downloadQueue: Promise.resolve(),
+  // Flights entered, as legs; see loadFlights.
+  flights: [],
   // Numbers forecast fetches, so a response to a superseded one is dropped.
   fetchSeq: 0,
   // Forecasts stored on the server, which show offline: keys from cacheKey().
@@ -113,6 +116,7 @@ const el = {
   downloadAll: document.querySelector("#downloadAllButton"),
   update: document.querySelector("#updateButton"),
   autoFlight: document.querySelector("#autoFlightInput"),
+  flightList: document.querySelector("#flightList"),
   forecastChip: document.querySelector("#forecastChip"),
   timeStops: document.querySelector("#timeStops"),
   timePrev: document.querySelector("#timePrev"),
@@ -901,6 +905,7 @@ async function loadCachedForecasts() {
   }
   updateTimeScrubber();
   updateLevelStepper();
+  renderFlights();
 }
 
 // Flight levels, highest first, as a pilot reads them.
@@ -940,6 +945,7 @@ function updateForecastTimes() {
   updateForecastChip();
   updateTimeScrubber();
   updateLevelStepper();
+  renderFlights();
   for (const option of el.leadFetch.options) {
     const lead = Number(option.value);
     const time = formatLocalTime(selectedFrameTime(lead), { zone: false });
@@ -1314,14 +1320,20 @@ async function fetchTurbliSource(force = false, fresh = false) {
 // Saves the grid for each lead (hours from Now), every altitude in each, so
 // they show offline. Frames already saved from the latest run are not
 // downloaded again; ones from an older run are replaced by the newer run's.
-// fresh has the server re-read Turbli's run list first. One batch at a time.
-async function downloadForecasts(leads, { what, fresh = false }) {
-  if (state.downloading) {
-    setStatus("Forecasts are already being saved");
-    return;
-  }
-  state.downloading = true;
+// fresh has the server re-read Turbli's run list first. Batches queue, so a
+// second flight entered while the first is saving is saved after it.
+function downloadForecasts(leads, options) {
+  state.downloading++;
   el.downloadAll.disabled = el.update.disabled = true;
+  const run = state.downloadQueue.then(() => saveForecastBatch(leads, options)).finally(() => {
+    state.downloading--;
+    el.downloadAll.disabled = el.update.disabled = state.downloading > 0;
+  });
+  state.downloadQueue = run.catch(() => {});
+  return run;
+}
+
+async function saveForecastBatch(leads, { what, fresh = false }) {
   const altitudeFeet = Number(el.altitudeFetch.value);
   const failed = [];
   // Two hours can share a frame, when Now is a run's first frame.
@@ -1341,9 +1353,7 @@ async function downloadForecasts(leads, { what, fresh = false }) {
     }
     if (el.fetchKind.value === "grid") await fetchTurbliSource();
   } finally {
-    state.downloading = false;
-    el.downloadAll.disabled = el.update.disabled = false;
-    loadCachedForecasts();
+    await loadCachedForecasts();
   }
   const saved = `${frames.size} forecast frame${frames.size === 1 ? "" : "s"} for ${what}, ${downloaded.size} newly downloaded`;
   if (failed.length) setWarning(`Saved ${saved}; ${failed.length} hour${failed.length === 1 ? "" : "s"} failed: ${failed[0]}`);
@@ -1356,30 +1366,104 @@ function downloadAllForecasts() {
   return downloadForecasts(leads, { what: "offline use" });
 }
 
-// The forecast hours still ahead for the entered flight, or null without one.
-function flightLeads(route = state.route) {
-  return route?.flight ? leadsForWindow(flightWindow(route)) : null;
+// Every flight entered is kept as a leg, with its route, so a multi-leg
+// trip has each leg's forecasts saved and can be shown again offline.
+function loadFlights() {
+  try {
+    const legs = JSON.parse(localStorage.getItem("turbliGpsFlights") || "[]");
+    return Array.isArray(legs) ? legs.filter(leg => leg?.flight && leg.from && leg.to && leg.route) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFlights() {
+  try {
+    localStorage.setItem("turbliGpsFlights", JSON.stringify(state.flights));
+  } catch {}
+}
+
+function addFlight(leg) {
+  state.flights = mergeLegs(state.flights, leg);
+  saveFlights();
+  renderFlights();
+}
+
+function removeFlight(leg) {
+  state.flights = state.flights.filter(other => other !== leg);
+  saveFlights();
+  renderFlights();
+}
+
+// "3/5 saved": the leg's forecast hours still ahead that are saved for the
+// chosen level, or "landed" once none are ahead.
+function legSavedText(leg) {
+  const leads = leadsForWindow(flightWindow(leg));
+  if (!leads.length) return flightWindow(leg)[1] < Date.now() ? "landed" : `beyond +${LAST_LEAD_HOURS} h`;
+  const feet = Number(el.altitudeFetch.value);
+  const saved = leads.filter(lead => state.cached.has(cacheKey("grid", selectedFrameTime(lead), feet))).length;
+  return `${saved}/${leads.length} saved`;
+}
+
+function renderFlights() {
+  el.flightList.hidden = !state.flights.length;
+  el.flightList.replaceChildren(
+    ...state.flights.map(leg => {
+      const item = document.createElement("li");
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "flight-show";
+      show.title = "Show this flight's route";
+      const [start, end] = flightWindow(leg);
+      const when = document.createElement("small");
+      const saved = document.createElement("span");
+      saved.className = "flight-saved";
+      saved.textContent = legSavedText(leg);
+      when.append(`${formatLocalTime(start)} \u2013 ${formatLocalTime(end, { zone: false })} \u00b7 `, saved);
+      show.append(`${leg.flight} ${leg.from.code}\u2013${leg.to.code}`, when);
+      show.addEventListener("click", () => showFlight(leg).catch(error => setWarning(error.message)));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "flight-remove";
+      remove.textContent = "\u00d7";
+      remove.setAttribute("aria-label", `Forget ${leg.flight}`);
+      remove.title = "Forget this flight (its saved forecasts stay)";
+      remove.addEventListener("click", () => removeFlight(leg));
+      item.append(show, remove);
+      return item;
+    })
+  );
+}
+
+// Shows a leg's route from what was saved when it was entered: no network.
+async function showFlight(leg) {
+  saveRoute(leg.route);
+  el.routeInput.value = leg.route.text;
+  el.region.value = "route";
+  await selectRegion("route");
+  setStatus(`${leg.flight} ${leg.from.code} to ${leg.to.code}`);
 }
 
 // After a flight number is entered, saves the forecasts for its hours in the
 // air, when the setting is on (the default).
-function autoSaveFlightForecasts() {
+function autoSaveFlightForecasts(leg) {
   if (!el.autoFlight.checked) return;
-  const leads = flightLeads();
-  if (!leads?.length) {
-    setStatus(`${state.route.flight}: no forecasts to save; it has landed, or is beyond Turbli's +${LAST_LEAD_HOURS} h`, { toast: false });
+  const leads = leadsForWindow(flightWindow(leg));
+  if (!leads.length) {
+    setStatus(`${leg.flight}: no forecasts to save; it has landed, or is beyond Turbli's +${LAST_LEAD_HOURS} h`, { toast: false });
     return;
   }
-  downloadForecasts(leads, { what: state.route.flight }).catch(error => setWarning(error.message));
+  downloadForecasts(leads, { what: leg.flight }).catch(error => setWarning(error.message));
 }
 
-// The update button: with a flight entered, re-reads Turbli's run list and
-// pulls any of the flight's remaining forecasts that are missing or from an
-// older run; otherwise refreshes the forecast on screen.
+// The update button: with flights entered, re-reads Turbli's run list and
+// pulls every leg's remaining forecasts that are missing or from an older
+// run; otherwise refreshes the forecast on screen.
 function updateForecasts() {
-  const leads = flightLeads();
-  if (leads?.length) {
-    return downloadForecasts(leads, { what: `the rest of ${state.route.flight}`, fresh: true });
+  const leads = itineraryLeads(state.flights);
+  if (leads.length) {
+    const what = state.flights.length === 1 ? `the rest of ${state.flights[0].flight}` : `your ${state.flights.length} flights`;
+    return downloadForecasts(leads, { what, fresh: true });
   }
   return fetchTurbliSource(false, true);
 }
@@ -1433,7 +1517,7 @@ async function setFlight(text) {
   // Without a filed route FlightAware's waypoints are only a coarse great
   // circle, which the great-circle line already shows.
   const lines = { filed: flight.filedRoute ? planned : undefined, track, previous };
-  saveRoute({
+  const saved = {
     text,
     flight: flight.iataIdent,
     from: flight.from,
@@ -1442,13 +1526,16 @@ async function setFlight(text) {
     departure: flight.departure,
     arrival: flight.arrival,
     lines
-  });
+  };
+  saveRoute(saved);
+  const leg = { flight: flight.iataIdent, departure: flight.departure, arrival: flight.arrival, from: flight.from, to: flight.to, route: saved };
+  addFlight(leg);
   el.region.value = "route";
   await selectRegion("route");
   const departure = flight.departure ? `, departs ${formatEpoch(flight.departure)}` : "";
   const filed = flight.filedRoute ? "filed route found" : "no filed route";
   setStatus(`${flight.iataIdent} ${flight.from.code} to ${flight.to.code}, ${flight.status}${departure}, ${filed}`);
-  autoSaveFlightForecasts();
+  autoSaveFlightForecasts(leg);
 }
 
 function loadRoute() {
@@ -1955,6 +2042,8 @@ async function selectRegion(region) {
 async function start() {
   bindEvents();
   state.route = loadRoute();
+  state.flights = loadFlights();
+  renderFlights();
   if (state.route) el.routeInput.value = state.route.text;
   updateLegendLines();
   try {

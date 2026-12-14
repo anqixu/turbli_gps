@@ -135,3 +135,22 @@ test("forecast hours cover the flight from now, or departure, to arrival", () =>
   // A long flight two days out is cut at +30 h.
   assert.equal(Math.max(...js2.leadsForWindow([utc(12), utc(12) + 60 * 3600000], now)), 30);
 });
+
+test("an itinerary keeps every leg, replaces re-entered ones, and drops old ones", () => {
+  const js2 = load(["mergeLegs", "itineraryLeads"]);
+  const now = utc(10, 15); // Now frame 09:00Z.
+  const sea = { lat: 47.45, lon: -122.31 };
+  const sfo = { lat: 37.62, lon: -122.38 };
+  const s = ms => ms / 1000;
+  const leg1 = { flight: "AS1", departure: s(utc(12)), arrival: s(utc(14)), from: sea, to: sfo };
+  const leg2 = { flight: "UA2", departure: s(utc(18)), arrival: s(utc(23)), from: sfo, to: sea };
+  const old = { flight: "OLD", departure: s(utc(10) - 48 * 3600000), arrival: s(utc(12) - 48 * 3600000), from: sea, to: sfo };
+  let legs = js2.mergeLegs([], leg2, now);
+  legs = js2.mergeLegs(legs, leg1, now);
+  legs = js2.mergeLegs(legs, { ...leg1, arrival: s(utc(15)) }, now);
+  legs = js2.mergeLegs([...legs, old], leg2, now);
+  assert.deepEqual([...legs.map(leg => leg.flight)], ["AS1", "UA2"]);
+  assert.equal(legs[0].arrival, s(utc(15)));
+  // AS1 12:00-15:00Z and UA2 18:00-23:00Z: frames 12Z to 15Z and 18Z to 00Z.
+  assert.deepEqual([...js2.itineraryLeads(legs, now)], [3, 6, 9, 12, 15]);
+});
