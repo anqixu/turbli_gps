@@ -124,7 +124,8 @@ const el = {
 
 const fields = {
   coord: document.querySelector("#coordValue"),
-  altitude: document.querySelector("#altitudeValue")
+  altitude: document.querySelector("#altitudeValue"),
+  fixAge: document.querySelector("#fixAgeValue")
 };
 
 // Seconds a toast stays up. Warnings stay longer and can be tapped away.
@@ -980,6 +981,34 @@ function altitudeDisplayText(position = state.lastFix) {
   return `${kmAndFeet(c.altitude)}${accuracy ? ` (${accuracy})` : ""}`;
 }
 
+// How old a GPS fix may get before the dot turns amber, then grey. In a plane
+// fixes come less often than on the ground, so the first step is generous.
+const FIX_GRADES = [[15000, "fresh"], [120000, "aging"], [Infinity, "stale"]];
+
+function fixGrade(ageMs) {
+  return FIX_GRADES.find(([limit]) => ageMs < limit)[1];
+}
+
+// "now", "8 s ago", "3 min ago", "2 h ago".
+function formatAge(ageMs) {
+  const seconds = Math.max(0, Math.round(ageMs / 1000));
+  if (seconds < 2) return "now";
+  if (seconds < 90) return `${seconds} s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+}
+
+// Grades the last fix by its age. Runs on every fix and once a second, so the
+// dot greys out when fixes stop, whether GPS was stopped or lost its signal.
+function updateFixFreshness(now = Date.now()) {
+  if (!state.lastFix) return;
+  const age = now - (state.lastFix.timestamp || now);
+  const grade = fixGrade(age);
+  for (const node of [el.dot, el.accuracy, fields.fixAge]) node.dataset.fix = grade;
+  fields.fixAge.textContent = formatAge(age);
+  el.dot.title = `GPS fix ${formatAge(age)}`;
+}
+
 function projectedAccuracyRadius(c, sx, sy) {
   if (!Number.isFinite(c.accuracy) || c.accuracy <= 0) return 0;
   const latitudeFactor = Math.max(0.05, Math.cos(c.latitude * Math.PI / 180));
@@ -1029,6 +1058,7 @@ function updatePosition(position) {
   const coords = coordinateDisplayText(position);
   fields.coord.textContent = coords;
   fields.altitude.textContent = altitudeDisplayText(position);
+  updateFixFreshness();
 
   const [sx, sy] = lonLatToScreen(c.longitude, c.latitude);
   const px = sx / MAP_WIDTH * 100;
@@ -1677,6 +1707,7 @@ function bindEvents() {
   applyThickness();
   updateForecastTimes();
   setInterval(updateForecastTimes, 30000);
+  setInterval(() => updateFixFreshness(), 1000);
 
   for (const input of [el.scale, el.rotation, el.x, el.y]) {
     input.addEventListener("input", () => {

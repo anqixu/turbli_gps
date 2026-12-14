@@ -444,6 +444,33 @@ input[type="text"] {
   background: rgba(79, 179, 255, 0.08);
 }
 
+/* GPS fix age, as data-fix on the dot, ring and panel value: blue while fresh,
+   amber once fixes stop arriving, grey when the position is old. */
+.position-dot[data-fix="aging"] {
+  background: #f0b43c;
+  box-shadow: 0 0 12px rgba(240, 180, 60, 0.6);
+}
+
+.position-dot[data-fix="stale"] {
+  background: #8a949c;
+  border-color: #c9d0d5;
+  box-shadow: none;
+}
+
+.accuracy-ring[data-fix="aging"] {
+  border-color: rgba(240, 180, 60, 0.65);
+  background: rgba(240, 180, 60, 0.08);
+}
+
+.accuracy-ring[data-fix="stale"] {
+  border: 1px dashed rgba(138, 148, 156, 0.7);
+  background: rgba(138, 148, 156, 0.06);
+}
+
+.fix-age[data-fix="fresh"] { color: #4fb3ff; }
+.fix-age[data-fix="aging"] { color: #f0b43c; }
+.fix-age[data-fix="stale"] { color: #8a949c; }
+
 .altitude-ring {
   border: 2px dashed rgba(232, 191, 84, 0.75);
 }
