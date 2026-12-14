@@ -246,6 +246,30 @@ input[type="text"] {
   cursor: grabbing;
 }
 
+/* The forecast shown, always on the map: flight level, valid time, and
+   hours from now, coloured by age like the GPS dot. */
+.forecast-chip {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  z-index: 6;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--chip-age, var(--muted));
+  border-radius: 999px;
+  background: rgba(17, 19, 22, 0.82);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.forecast-chip[data-age="current"] { --chip-age: #3fbf7f; }
+.forecast-chip[data-age="future"] { --chip-age: #4fb3ff; }
+.forecast-chip[data-age="expired"] { --chip-age: #f0b43c; }
+.forecast-chip[data-age="old"] { --chip-age: #ff7a68; }
+
 .toast {
   position: fixed;
   top: max(16px, env(safe-area-inset-top));

@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import mimetypes
+import os
 import re
 import ssl
 import threading
@@ -63,6 +64,10 @@ FLIGHTAWARE_SEARCH_URL = f"{FLIGHTAWARE_BASE_URL}/ajax/ignoreall/omnisearch/flig
 FLIGHT_RE = re.compile(r"[A-Z0-9]{2,3}\d{1,4}[A-Z]?")
 
 AIRPORT_RE = re.compile(r"(?:^|,)([^#,]*)#[^#]*#([A-Z0-9]{3})#[A-Z0-9]*#(-?\d+(?:\.\d+)?)#(-?\d+(?:\.\d+)?)#")
+GRID_FILE_RE = re.compile(r"GTG_(\d{8})_(\d{2})_CAT_(\d{3})_\d+\.json")
+IMAGE_SOURCE_RE = re.compile(
+    r"turbli_direct:GTG_(?P<date>\d{8})_(?P<run>\d{2}):(?P<hour>\d{3}):(?P<altitude>\d+):(?P<region>[a-z]+)"
+)
 MAP_PAGE_FRAME_RE = re.compile(r"/databases/GTG_(\d{8})_(\d{2})/figures/CAT_(\d{3})")
 MAP_PAGE_ALTITUDES_RE = re.compile(r"altitudes_ft\s*=\s*\(\"\[([\d,\s]+)\]\"\)")
 CLOUDFLARE_BLOCK_MARKERS = (b"Attention Required! | Cloudflare", b"Just a moment...", b"error code: 10")
@@ -174,7 +179,7 @@ def guessed_frames(now: datetime, lead_hours: int) -> Iterator[TurbliFrame]:
     label = previous_run(now) + timedelta(hours=6)
     for _ in range(3):
         elapsed_hours = (now - (label - RUN_LABEL_LEAD)).total_seconds() / 3600
-        hour = max(TURBLI_FIRST_HOUR, int(elapsed_hours // 3) * 3) + lead_hours
+        hour = max(TURBLI_FIRST_HOUR, int(elapsed_hours // 3) * 3 + lead_hours)
         if hour <= TURBLI_LAST_HOUR:
             yield TurbliFrame.from_label(label, hour)
         label -= timedelta(hours=6)
@@ -487,15 +492,42 @@ class TurbliApp:
         now: datetime | None = None,
         lead_hours: int = 0,
     ) -> dict:
-        frames = self.latest_frame_candidates(altitude_feet, region, now, lead_hours)
+        frames = self.latest_frame_candidates(
+            altitude_feet, region, now, lead_hours, lambda target: self.cached_image_frames(altitude_feet, region, target)
+        )
         return self.first_available(frames, lambda frame: self.download_frame(frame, altitude_feet, region, force))
 
     def fetch_turbli_grid(self, payload: dict, now: datetime | None = None) -> dict:
         altitude_feet = parse_altitude(payload.get("altitudeFeet"))
         lead_hours = parse_lead_hours(payload.get("leadHours"))
         force = bool(payload.get("force"))
-        frames = self.latest_frame_candidates(altitude_feet, GRID_CATALOG_REGION, now, lead_hours)
+        frames = self.latest_frame_candidates(
+            altitude_feet, GRID_CATALOG_REGION, now, lead_hours, lambda target: self.cached_grid_frames(altitude_feet, target)
+        )
         return self.first_available(frames, lambda frame: self.download_grid(frame, altitude_feet, lead_hours, force))
+
+    def cached_grid_frames(self, altitude_feet: int, target: datetime) -> list[TurbliFrame]:
+        """Stored grid frames valid at target, from any run, newest run first."""
+        frames = []
+        for path in self.storage.grids_dir.glob(f"GTG_*_CAT_*_{altitude_feet}.json"):
+            match = GRID_FILE_RE.fullmatch(path.name)
+            if match:
+                frame = TurbliFrame(*match.groups())
+                if frame.valid_time == target:
+                    frames.append(frame)
+        return sorted(frames, key=lambda frame: frame.label_time, reverse=True)
+
+    def cached_image_frames(self, altitude_feet: int, region: str, target: datetime) -> list[TurbliFrame]:
+        """Stored map images valid at target, from any run, newest run first."""
+        frames = []
+        for source_id, source in self.storage.read_sources().get("sources", {}).items():
+            match = IMAGE_SOURCE_RE.fullmatch(source_id)
+            if not match or (int(match["altitude"]), match["region"]) != (altitude_feet, region):
+                continue
+            frame = TurbliFrame(match["date"], match["run"], match["hour"])
+            if frame.valid_time == target and self.upload_exists(source):
+                frames.append(frame)
+        return sorted(frames, key=lambda frame: frame.label_time, reverse=True)
 
     def first_available(self, frames: Iterator[TurbliFrame], download) -> dict:
         """Returns download(frame) for the first frame Turbli serves."""
@@ -516,8 +548,10 @@ class TurbliApp:
         region: str,
         now: datetime | None,
         lead_hours: int,
+        cached: Callable[[datetime], list[TurbliFrame]] | None = None,
     ) -> Iterator[TurbliFrame]:
-        """Yields the "Now + lead" frame from turbli.com's map page, then guesses."""
+        """Yields the "Now + lead" frame: from turbli.com's map page, then from the
+        local cache (any run with a frame valid then, so it works offline), then guesses."""
         now = now or datetime.now(timezone.utc)
         seen = set()
         catalog = self.map_catalog(region)
@@ -528,6 +562,11 @@ class TurbliApp:
             for frame in catalog_frames(catalog.frames, now, lead_hours):
                 seen.add(frame)
                 yield frame
+        if cached:
+            for frame in cached(now_frame_time(now) + timedelta(hours=lead_hours)):
+                if frame not in seen:
+                    seen.add(frame)
+                    yield frame
         for frame in guessed_frames(now, lead_hours):
             if frame not in seen:
                 yield frame
@@ -541,8 +580,9 @@ class TurbliApp:
         try:
             page = self.tracked_get("Reading Turbli's current run", url)
         except TurbliFetchError as exc:
+            # Offline, the last list read still names frames that may be cached.
             logger.warning("Could not read %s: %s", url, exc)
-            return None
+            return cached.catalog if cached else None
         catalog = parse_map_page(page.data.decode("utf-8", errors="replace"))
         if catalog is None:
             logger.warning("No Turbli frames found on %s; guessing the current run", url)
@@ -634,7 +674,11 @@ class TurbliApp:
         for altitude in altitudes:
             grid = encode_grid(data, f"_{altitude}")
             path = self.storage.grids_dir / Path(grid_source(altitude)["url"]).name
-            path.write_text(json.dumps(grid), encoding="utf-8")
+            # Written whole and then renamed, so an interrupted write never
+            # leaves a truncated file that would pass as cached.
+            partial = path.with_suffix(".part")
+            partial.write_text(json.dumps(grid), encoding="utf-8")
+            os.replace(partial, path)
         self.activate_source(source)
         return {**source, "cacheHit": False}
 

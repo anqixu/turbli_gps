@@ -65,6 +65,9 @@ const state = {
   // The legend shows while a mouse hovers it or after a tap pins it open.
   legendHovered: false,
   legendPinned: false,
+  // The 3-hour slot in which a stale grid was last refreshed, so a refresh
+  // that fails offline is not retried every 30 s.
+  refreshedSlot: null,
   // Set while an alignment save should not announce itself (autofit success).
   quietSave: false,
   toastTimer: null
@@ -107,6 +110,8 @@ const el = {
   forecast: document.querySelector("#forecastValue"),
   sourceAltitude: document.querySelector("#sourceAltitudeValue"),
   turbliFetch: document.querySelector("#turbliFetchButton"),
+  downloadAll: document.querySelector("#downloadAllButton"),
+  forecastChip: document.querySelector("#forecastChip"),
   region: document.querySelector("#regionSelect"),
   altitudeFetch: document.querySelector("#altitudeFetchSelect"),
   leadFetch: document.querySelector("#leadFetchSelect"),
@@ -869,9 +874,46 @@ function shownForecastTime() {
   return selectedFrameTime();
 }
 
+// How current a forecast valid at `valid` is: "current" for its 3 hours,
+// "future" before, "expired" for 6 hours after, then "old".
+function forecastAge(valid, now = Date.now()) {
+  if (now < valid) return "future";
+  if (now < valid + FRAME_MS) return "current";
+  return now < valid + 3 * FRAME_MS ? "expired" : "old";
+}
+
+// A grid on screen that is no longer the selected hour's frame (Now has
+// rolled over, or the page opened on an old one) is fetched again, once per
+// 3-hour slot. Offline, the server finds it in its cache if it was saved.
+function refreshStaleGrid() {
+  const source = state.activeSource;
+  if (source?.kind !== "turbli_grid") return;
+  const slot = selectedFrameTime(0);
+  if (state.refreshedSlot === slot) return;
+  if (Date.parse(source.forecastTime) === selectedFrameTime()) return;
+  state.refreshedSlot = slot;
+  fetchTurbliSource().catch(error => setWarning(`Could not refresh the forecast: ${error.message}`));
+}
+
+// The on-map chip: "FL330 · Mon 14:00 PST · +3 h" for the forecast shown.
+function updateForecastChip() {
+  const source = state.activeSource;
+  const valid = Date.parse(source?.forecastTime || "");
+  el.forecastChip.hidden = !Number.isFinite(valid);
+  if (el.forecastChip.hidden) return;
+  const feet = source.turbli?.altitudeFeet;
+  const level = feet ? `FL${Math.round(feet / 100)} \u00b7 ` : "";
+  const age = forecastAge(valid);
+  el.forecastChip.textContent = `${level}${formatLocalTime(valid)} \u00b7 ${hoursFromNow(valid)}`;
+  el.forecastChip.dataset.age = age;
+  el.forecastChip.title = { current: "Forecast for now", future: "Forecast ahead", expired: "Forecast has passed", old: "Forecast is hours old" }[age];
+}
+
 // Labels each forecast option with its local valid time, and shows the
 // selected one with its offset from now. Runs every 30 s, as Now moves.
 function updateForecastTimes() {
+  refreshStaleGrid();
+  updateForecastChip();
   for (const option of el.leadFetch.options) {
     const lead = Number(option.value);
     const time = formatLocalTime(selectedFrameTime(lead), { zone: false });
@@ -1249,6 +1291,37 @@ async function fetchTurbliSource(force = false) {
   }));
   await loadState();
   setStatus(`${label} ${source.cacheHit ? "loaded from cache" : "fetched and cached"}, ${validityText(source.forecastTime)}`);
+}
+
+const LAST_LEAD_HOURS = 30;
+
+// Saves every forecast hour, Now to +30 h, so they can be shown offline. Each
+// download carries every altitude. The selected hour is shown again after.
+async function downloadAllForecasts() {
+  const altitudeFeet = Number(el.altitudeFetch.value);
+  const leads = [];
+  for (let lead = 0; lead <= LAST_LEAD_HOURS; lead += 3) leads.push(lead);
+  el.downloadAll.disabled = true;
+  const failed = [];
+  // Two hours can share a frame, when Now is a run's first frame.
+  const frames = new Set();
+  try {
+    for (const [index, lead] of leads.entries()) {
+      setStatus(`Saving forecasts for offline use: ${index + 1} of ${leads.length}`, { toast: index === 0 });
+      try {
+        const source = await api("/api/turbli/grid", { method: "POST", body: JSON.stringify({ latest: true, altitudeFeet, leadHours: lead }) });
+        frames.add(source.forecastTime);
+      } catch (error) {
+        failed.push(`+${lead} h: ${error.message}`);
+      }
+    }
+    if (el.fetchKind.value === "grid") await fetchTurbliSource();
+  } finally {
+    el.downloadAll.disabled = false;
+  }
+  const saved = `${frames.size} forecast frame${frames.size === 1 ? "" : "s"}, every altitude, for offline use`;
+  if (failed.length) setWarning(`Saved ${saved}; ${failed.length} hour${failed.length === 1 ? "" : "s"} failed: ${failed[0]}`);
+  else setStatus(`Saved ${saved}`);
 }
 
 // Builds the drawable route: the great circle plus saved.lines, keyed by
@@ -1751,6 +1824,9 @@ function bindEvents() {
       event.preventDefault();
       await uploadFile(file).catch(e => setWarning(e.message));
     }
+  });
+  el.downloadAll.addEventListener("click", () => {
+    downloadAllForecasts().catch(error => setWarning(error.message));
   });
   el.turbliFetch.addEventListener("click", () => {
     fetchTurbliSource().catch(error => setWarning(error.message));

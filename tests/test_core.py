@@ -219,7 +219,9 @@ class UtilTests(unittest.TestCase):
                 TurbliFrame("20261012", "18", "015"),
             ],
         )
-        self.assertEqual(next(guessed_frames(now, lead_hours=9)).hour, "015")
+        # The lead is added before clamping to the run's first frame: 03:00Z + 9 h is
+        # 12:00Z, which is CAT_012 of the 06 label.
+        self.assertEqual(next(guessed_frames(now, lead_hours=9)).hour, "012")
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +456,37 @@ def _grid_response(lead_hours: int = 0):
 
 
 class GridAndRouteTests(unittest.TestCase):
+    def test_offline_grid_comes_from_cache_of_any_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            online = {
+                "/maps/us-turbulence-map/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html"),
+                "get_forecast_hour": lambda: _grid_response(3),
+            }
+            with patch("urllib.request.urlopen", side_effect=_router(online)):
+                TurbliApp(Path(tmp)).fetch_turbli_grid(
+                    {"altitudeFeet": 33000, "leadHours": 3}, now=datetime(2026, 10, 13, 7, 30, tzinfo=timezone.utc)
+                )
+            # Hours later and offline, a fresh server finds the 09:00Z frame of the
+            # 06 run, though its guesses would name newer runs only.
+            offline = {"turbli.com": lambda: urllib.error.URLError("offline")}
+            with patch("urllib.request.urlopen", side_effect=_router(offline)) as mocked:
+                source = TurbliApp(Path(tmp)).fetch_turbli_grid(
+                    {"altitudeFeet": 36000, "leadHours": 0}, now=datetime(2026, 10, 13, 11, 0, tzinfo=timezone.utc)
+                )
+            self.assertEqual(source["id"], "turbli_grid:GTG_20261013_06:009:36000")
+            self.assertTrue(source["cacheHit"])
+            self.assertEqual(mocked.call_count, 1)  # Only the map page was tried.
+
+    def test_unreadable_map_page_falls_back_to_the_last_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = TurbliApp(Path(tmp))
+            page = {"/maps/": lambda: _fake_jpeg_response(MAP_PAGE.encode(), "text/html")}
+            with patch("urllib.request.urlopen", side_effect=_router(page)):
+                catalog = app.map_catalog("us")
+            app._catalogs["us"] = type(app._catalogs["us"])(-1e9, catalog)  # Expired.
+            with patch("urllib.request.urlopen", side_effect=_router({"/maps/": lambda: urllib.error.URLError("down")})):
+                self.assertEqual(app.map_catalog("us"), catalog)
+
     def test_grid_fetch_stores_every_altitude_and_reuses_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = TurbliApp(Path(tmp))

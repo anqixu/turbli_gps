@@ -24,6 +24,7 @@
           <svg id="labelSvg" class="label-overlay" aria-hidden="true"></svg>
           <svg id="routeSvg" class="route-overlay" aria-label="Flight route"></svg>
           <div id="positionDot" class="position-dot" hidden></div>
+          <div id="forecastChip" class="forecast-chip" role="status" hidden></div>
           <div id="pasteHint" class="paste-hint">Paste, drop, or upload a Turbli image</div>
           <div id="legend" class="legend">
             <div id="legendCard" class="legend-card" role="dialog" aria-label="Legend" hidden>
@@ -53,6 +54,7 @@
           <button id="locateButton" class="gps-toggle icon-button" type="button" aria-label="Start GPS" title="Start GPS">🧭</button>
           <button id="fitButton" class="icon-button" type="button" aria-label="Reset map" title="Reset map">🔄</button>
           <button id="turbliFetchButton" class="icon-button" type="button" aria-label="Fetch latest Turbli image" title="Fetch latest Turbli image">☁️</button>
+          <button id="downloadAllButton" class="icon-button" type="button" aria-label="Save every forecast hour for offline use" title="Save every forecast hour for offline use">⬇️</button>
           <button id="uploadButton" class="icon-button" type="button" aria-label="Paste or upload image" title="Paste or upload image">📋</button>
           <button id="autofitButton" class="icon-button" type="button" aria-label="Autofit outlines to image" title="Autofit outlines to image">🎯</button>
           <input id="uploadInput" class="visually-hidden" type="file" accept="image/*">
