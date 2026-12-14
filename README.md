@@ -20,6 +20,13 @@ A dependency-light local web app for aligning Turbli turbulence forecast images 
 - Local source and alignment persistence by image hash, source, and source family.
 - No external Python packages required for the core server or browser client.
 
+### Map controls
+
+The rail of buttons uses one emoji each, with its full description in the tooltip:
+⚙️ settings and details, 🗺️/🖼️ what dragging moves (the map or a pasted image), 📍 my location (start GPS and follow; tap again
+to recentre, and while following to stop), 🏠 back to the whole region, 🔃 update forecasts, 💾 save every forecast hour for
+offline use, 📋 paste or upload a Turbli image, 🎯 align the outlines to the image, and 🎨 the legend.
+
 ## Architecture
 
 The application is split between a lightweight Python HTTP server backend and a Vanilla JS/CSS frontend. The backend handles local storage of images and transform matrices, as well as proxying fetch requests to Turbli.com. The frontend handles rendering the SVG map, overlaying the image, touch/mouse gesture transformations, and browser geolocation.
@@ -63,7 +70,7 @@ sequenceDiagram
     participant Server
     participant Turbli
     
-    User->>Browser: Click Cloud Fetch Button
+    User->>Browser: Tap 🔃 (update forecasts)
     Browser->>Server: POST /api/turbli/fetch {latest, region, altitudeFeet, leadHours}
     Server->>Turbli: GET /maps/<region>-turbulence-map/ (cached 10 min)
     Turbli-->>Server: Current run and frame list
@@ -126,7 +133,7 @@ The following facts about that layout drive the fetch logic:
 - The app's "Now" is the latest frame at or before the clock (0 to 2 h 59 m ago), and "+N h" counts from it. Frames are picked by valid time, not by their place in the page's list: turbli.com drops frames that have passed from the list, but their files stay online, and a run published early starts up to two hours ahead of the clock. The panel and its messages show valid times in the phone's own time zone.
 - The grid endpoint's `hour` field only names the keys of its response (`cat_<hour>_<altitude>`); `file_name` picks the data.
 - Frames run from `CAT_006` to `CAT_036` every 3 hours, at 15,000, 20,000, 25,000, 30,000, 33,000, 36,000 and 39,000 ft.
-- The map page names the current run, so a fetch normally costs one page request and one image request. When the page is unavailable, the server reuses the last list it read, then looks in its own cache for any run's frame valid at the wanted time, and only then tries at most three run labels, newest first. So forecasts saved before a flight, for example with the ⬇️ "save every forecast hour" button (every hour from Now to +30 h, each with every altitude), show offline.
+- The map page names the current run, so a fetch normally costs one page request and one image request. When the page is unavailable, the server reuses the last list it read, then looks in its own cache for any run's frame valid at the wanted time, and only then tries at most three run labels, newest first. So forecasts saved before a flight, for example with the 💾 "save every forecast hour" button (every hour from Now to +30 h, each with every altitude), show offline.
 - Cloudflare rejects requests without a browser-like `User-Agent` (error 1010) and blocks hotlinking from other origins, so images are fetched by the server rather than by the browser. If Cloudflare blocks the server, the error says so; paste the image from turbli.com instead.
 
 ### Flight lookup

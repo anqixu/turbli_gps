@@ -112,7 +112,6 @@ const el = {
   scrape: document.querySelector("#scrapeValue"),
   forecast: document.querySelector("#forecastValue"),
   sourceAltitude: document.querySelector("#sourceAltitudeValue"),
-  turbliFetch: document.querySelector("#turbliFetchButton"),
   downloadAll: document.querySelector("#downloadAllButton"),
   update: document.querySelector("#updateButton"),
   autoFlight: document.querySelector("#autoFlightInput"),
@@ -1008,9 +1007,11 @@ function applyTransforms() {
   el.rotation.value = ((current.rotation + 180) % 360 + 360) % 360 - 180;
   el.x.value = Math.round(current.x);
   el.y.value = Math.round(current.y);
-  el.modeToggle.textContent = state.mode === "view" ? "↔️" : "🖼️";
-  el.modeToggle.title = state.mode === "view" ? "Move Wireframe Map" : "Move Image";
-  el.modeToggle.setAttribute("aria-label", state.mode === "view" ? "Move Wireframe Map" : "Move Image");
+  // The emoji shows what dragging moves: the map, or the pasted image.
+  const modeTitle = state.mode === "view" ? "Dragging moves the map; tap to move the image" : "Dragging moves the image; tap to move the map";
+  el.modeToggle.textContent = state.mode === "view" ? "\u{1F5FA}\uFE0F" : "\u{1F5BC}\uFE0F";
+  el.modeToggle.title = modeTitle;
+  el.modeToggle.setAttribute("aria-label", modeTitle);
   el.modeToggle.setAttribute("aria-pressed", state.mode === "view" ? "true" : "false");
 }
 
@@ -1456,16 +1457,18 @@ function autoSaveFlightForecasts(leg) {
   downloadForecasts(leads, { what: leg.flight }).catch(error => setWarning(error.message));
 }
 
-// The update button: with flights entered, re-reads Turbli's run list and
-// pulls every leg's remaining forecasts that are missing or from an older
-// run; otherwise refreshes the forecast on screen.
-function updateForecasts() {
+// The update button (🔃), which is also how a forecast is first fetched:
+// re-reads Turbli's run list and, with flights entered, pulls every leg's
+// remaining forecasts that are missing or from an older run; then fetches
+// the forecast chosen on screen (a grid is shown by the save already).
+async function updateForecasts() {
   const leads = itineraryLeads(state.flights);
   if (leads.length) {
     const what = state.flights.length === 1 ? `the rest of ${state.flights[0].flight}` : `your ${state.flights.length} flights`;
-    return downloadForecasts(leads, { what, fresh: true });
+    await downloadForecasts(leads, { what, fresh: true });
+    if (el.fetchKind.value === "grid") return;
   }
-  return fetchTurbliSource(false, true);
+  await fetchTurbliSource(false, true);
 }
 
 // Builds the drawable route: the great circle plus saved.lines, keyed by
@@ -1946,9 +1949,6 @@ function bindEvents() {
   });
   el.downloadAll.addEventListener("click", () => {
     downloadAllForecasts().catch(error => setWarning(error.message));
-  });
-  el.turbliFetch.addEventListener("click", () => {
-    fetchTurbliSource().catch(error => setWarning(error.message));
   });
   el.autofit.addEventListener("click", () => {
     autofitOverlay().catch(error => setWarning(`Autofit failed: ${error.message}`));
