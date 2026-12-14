@@ -108,6 +108,10 @@ const el = {
   turbliFetch: document.querySelector("#turbliFetchButton"),
   downloadAll: document.querySelector("#downloadAllButton"),
   forecastChip: document.querySelector("#forecastChip"),
+  timeStops: document.querySelector("#timeStops"),
+  timePrev: document.querySelector("#timePrev"),
+  timeNext: document.querySelector("#timeNext"),
+  levelStepper: document.querySelector("#levelStepper"),
   region: document.querySelector("#regionSelect"),
   altitudeFetch: document.querySelector("#altitudeFetchSelect"),
   leadFetch: document.querySelector("#leadFetchSelect"),
@@ -799,11 +803,103 @@ function updateForecastChip() {
   el.forecastChip.title = { current: "Forecast for now", future: "Forecast ahead", expired: "Forecast has passed", old: "Forecast is hours old" }[age];
 }
 
+// The scrubber and stepper drive the hidden selects, which stay the one
+// record of the choice: picking a stop sets its select and fires "change".
+function chooseOption(select, value) {
+  if (select.value === String(value)) return;
+  select.value = String(value);
+  select.dispatchEvent(new Event("change"));
+}
+
+function radioButton(className, value, onPick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.setAttribute("role", "radio");
+  button.dataset.value = value;
+  button.addEventListener("click", () => onPick(value));
+  return button;
+}
+
+// One stop per forecast hour, built once from the select's options.
+function buildTimeScrubber() {
+  el.timeStops.replaceChildren(
+    ...[...el.leadFetch.options].map(option => radioButton("time-stop", option.value, value => chooseOption(el.leadFetch, value)))
+  );
+  const step = delta => {
+    const index = Math.max(0, Math.min(el.leadFetch.options.length - 1, el.leadFetch.selectedIndex + delta));
+    chooseOption(el.leadFetch, el.leadFetch.options[index].value);
+  };
+  el.timePrev.addEventListener("click", () => step(-1));
+  el.timeNext.addEventListener("click", () => step(1));
+  el.timeStops.addEventListener("keydown", event => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      step(event.key === "ArrowLeft" ? -1 : 1);
+    }
+  });
+}
+
+// Labels each stop "Now" or "+3 h" over its local time, naming the day where
+// it changes, and marks the selected one.
+function updateTimeScrubber() {
+  let lastDay = null;
+  for (const stop of el.timeStops.children) {
+    const lead = Number(stop.dataset.value);
+    const time = new Date(selectedFrameTime(lead));
+    const day = time.toLocaleDateString([], { weekday: "short" });
+    const clock = time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const top = document.createElement("b");
+    top.textContent = lead ? `+${lead} h` : "Now";
+    const bottom = document.createElement("span");
+    bottom.textContent = day !== lastDay ? `${day} ${clock}` : clock;
+    lastDay = day;
+    stop.replaceChildren(top, bottom);
+    const selected = stop.dataset.value === el.leadFetch.value;
+    stop.setAttribute("aria-checked", String(selected));
+    stop.tabIndex = selected ? 0 : -1;
+    stop.setAttribute("aria-label", `${top.textContent}, ${formatLocalTime(time.getTime())}`);
+  }
+  const index = el.leadFetch.selectedIndex;
+  el.timePrev.disabled = index <= 0;
+  el.timeNext.disabled = index >= el.leadFetch.options.length - 1;
+  el.timeStops.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// Flight levels, highest first, as a pilot reads them.
+function buildLevelStepper() {
+  const options = [...el.altitudeFetch.options].reverse();
+  el.levelStepper.replaceChildren(
+    ...options.map(option => {
+      const button = radioButton("level-stop", option.value, value => chooseOption(el.altitudeFetch, value));
+      button.textContent = String(Math.round(Number(option.value) / 100));
+      button.setAttribute("aria-label", `Flight level ${button.textContent}, ${option.textContent}`);
+      return button;
+    })
+  );
+}
+
+function updateLevelStepper() {
+  const gpsFeet = state.lastFix?.coords && Number.isFinite(state.lastFix.coords.altitude)
+    ? state.lastFix.coords.altitude * FEET_PER_METER
+    : null;
+  const stops = [...el.levelStepper.children];
+  const nearest = gpsFeet == null ? null : stops.reduce((best, stop) =>
+    Math.abs(stop.dataset.value - gpsFeet) < Math.abs(best.dataset.value - gpsFeet) ? stop : best);
+  for (const stop of stops) {
+    stop.setAttribute("aria-checked", String(stop.dataset.value === el.altitudeFetch.value));
+    stop.classList.toggle("is-gps", stop === nearest);
+    stop.title = stop === nearest ? "Nearest your GPS altitude" : "";
+  }
+}
+
 // Labels each forecast option with its local valid time, and shows the
 // selected one with its offset from now. Runs every 30 s, as Now moves.
 function updateForecastTimes() {
   refreshStaleGrid();
   updateForecastChip();
+  updateTimeScrubber();
+  updateLevelStepper();
   for (const option of el.leadFetch.options) {
     const lead = Number(option.value);
     const time = formatLocalTime(selectedFrameTime(lead), { zone: false });
@@ -1028,6 +1124,7 @@ function updatePosition(position) {
   fields.coord.textContent = coords;
   fields.altitude.textContent = altitudeDisplayText(position);
   updateFixFreshness();
+  updateLevelStepper();
 
   const lon = wrapLonToRegion(c.longitude);
   const [sx, sy] = lonLatToScreen(lon, c.latitude);
@@ -1682,10 +1779,14 @@ function bindEvents() {
   el.routeInput.addEventListener("change", () => {
     if (el.routeInput.value.trim()) setRoute(el.routeInput.value.trim()).catch(error => setWarning(error.message));
   });
+  buildTimeScrubber();
+  buildLevelStepper();
+  // A Turbli forecast on screen follows the chosen hour and level; a pasted
+  // image has no other hours to show.
   for (const input of [el.altitudeFetch, el.leadFetch]) {
     input.addEventListener("change", () => {
       updateForecastTimes();
-      if (state.activeSource?.kind === "turbli_grid") fetchTurbliSource().catch(error => setWarning(error.message));
+      if (state.activeSource?.turbli) fetchTurbliSource().catch(error => setWarning(error.message));
     });
   }
   for (const input of [el.opacity, el.background]) {

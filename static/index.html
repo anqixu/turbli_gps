@@ -25,6 +25,12 @@
           <svg id="routeSvg" class="route-overlay" aria-label="Flight route"></svg>
           <div id="positionDot" class="position-dot" hidden></div>
           <div id="forecastChip" class="forecast-chip" role="status" hidden></div>
+          <div id="levelStepper" class="level-stepper" role="radiogroup" aria-label="Flight level"></div>
+          <div class="time-scrubber" role="group" aria-label="Forecast time">
+            <button id="timePrev" class="scrub-step" type="button" aria-label="Earlier forecast">‹</button>
+            <div id="timeStops" class="time-stops" role="radiogroup" aria-label="Forecast hour"></div>
+            <button id="timeNext" class="scrub-step" type="button" aria-label="Later forecast">›</button>
+          </div>
           <div id="pasteHint" class="paste-hint">Paste, drop, or upload a Turbli image</div>
           <div id="legend" class="legend">
             <div id="legendCard" class="legend-card" role="dialog" aria-label="Legend" hidden>
@@ -92,8 +98,8 @@
                 <option value="image">Map image (US, Europe, World)</option>
               </select>
             </label>
-            <label>Altitude
-              <select id="altitudeFetchSelect">
+            <label class="visually-hidden">Altitude
+              <select id="altitudeFetchSelect" tabindex="-1">
                 <option value="15000">15,000 ft</option>
                 <option value="20000">20,000 ft</option>
                 <option value="25000">25,000 ft</option>
@@ -103,8 +109,8 @@
                 <option value="39000">39,000 ft</option>
               </select>
             </label>
-            <label>Forecast
-              <select id="leadFetchSelect">
+            <label class="visually-hidden">Forecast
+              <select id="leadFetchSelect" tabindex="-1">
                 <option value="0">Now</option>
                 <option value="3">+3 h</option>
                 <option value="6">+6 h</option>
@@ -116,7 +122,7 @@
                 <option value="24">+24 h</option>
               </select>
             </label>
-            <label>Valid at
+            <label class="visually-hidden">Valid at
               <input id="forecastTimeValue" type="text" readonly value="--" title="Valid time of the selected forecast, in local time, and its offset from now">
             </label>
           </div>
